@@ -1,0 +1,510 @@
+import { createFileRoute } from "@tanstack/react-router";
+import { useEffect, useState, type FormEvent } from "react";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { z } from "zod";
+import type { User } from "@supabase/supabase-js";
+import { supabase } from "@/integrations/supabase/client";
+import { carsQuery, categoriesQuery, settingsQuery, uploadMedia, STOCK_OPTIONS } from "@/lib/shop";
+import { formatINR } from "@/lib/format";
+import { SiteHeader } from "@/components/SiteHeader";
+import { adminProfilesQuery, fetchOrders, ORDER_STATUSES } from "@/lib/commerce";
+
+export const Route = createFileRoute("/admin")({
+  head: () => ({ meta: [
+    { title: "Shop dashboard — Maddx Wheels" },
+    { name: "description", content: "Manage Maddx Wheels cars, customer orders, registered customers and the homepage video." },
+    { property: "og:title", content: "Maddx Wheels shop dashboard" },
+    { property: "og:description", content: "Private management area for the Maddx Wheels shop owner." },
+    { property: "og:type", content: "website" },
+    { name: "twitter:card", content: "summary" },
+    { name: "robots", content: "noindex" },
+  ] }),
+  component: AdminPage,
+});
+
+const input = "w-full rounded-lg border border-input bg-background px-3 py-2 text-sm outline-hidden focus:border-primary";
+const btn = "rounded-full bg-primary px-5 py-2 text-sm font-semibold text-primary-foreground hover:opacity-90 disabled:opacity-50";
+const ADMIN_EMAIL = "maddxwheels@gmail.com";
+
+function AdminPage() {
+  const [user, setUser] = useState<User | null>(null);
+  const [ready, setReady] = useState(false);
+  const [isAdmin, setIsAdmin] = useState<boolean | null>(null);
+
+  useEffect(() => {
+    const { data: sub } = supabase.auth.onAuthStateChange((_e, s) => setUser(s?.user ?? null));
+    supabase.auth.getUser().then(({ data }) => { setUser(data.user); setReady(true); });
+    return () => sub.subscription.unsubscribe();
+  }, []);
+
+  useEffect(() => {
+    if (!user) { setIsAdmin(null); return; }
+    if (user.email?.toLowerCase() !== ADMIN_EMAIL) {
+      setIsAdmin(false);
+      return;
+    }
+    supabase.from("user_roles").select("role").eq("user_id", user.id).eq("role", "admin").maybeSingle()
+      .then(({ data }) => setIsAdmin(!!data));
+  }, [user]);
+
+  return (
+    <main className="min-h-screen bg-background text-foreground">
+      <SiteHeader />
+      <div className="mx-auto max-w-6xl px-4 py-8 sm:px-6">
+        {!ready ? <p className="text-muted-foreground">Loading…</p>
+          : !user ? <AuthForm />
+          : isAdmin === null ? <p className="text-muted-foreground">Checking access…</p>
+          : !isAdmin ? (
+            <div className="rounded-2xl border border-border p-6">
+              <p>This account ({user.email}) is not the shop owner account.</p>
+              <button className={`${btn} mt-4`} onClick={() => supabase.auth.signOut()}>Sign out</button>
+            </div>
+          ) : <Dashboard email={user.email ?? ""} />}
+      </div>
+    </main>
+  );
+}
+
+const otpSchema = z.object({
+  token: z.string().trim().regex(/^\d{6,8}$/, "Enter the 6-digit OTP sent to your email."),
+});
+
+function AuthForm() {
+  const [step, setStep] = useState<"request" | "verify">("request");
+  const [otp, setOtp] = useState("");
+  const [msg, setMsg] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [cooldown, setCooldown] = useState(0);
+
+  useEffect(() => {
+    if (cooldown <= 0) return;
+    const t = setTimeout(() => setCooldown((c) => c - 1), 1000);
+    return () => clearTimeout(t);
+  }, [cooldown]);
+
+  async function sendOtp(e?: FormEvent<HTMLFormElement>) {
+    e?.preventDefault();
+    if (cooldown > 0) return;
+    setBusy(true);
+    setMsg(null);
+    const { error } = await supabase.auth.signInWithOtp({
+      email: ADMIN_EMAIL,
+      options: {
+        shouldCreateUser: true,
+        emailRedirectTo: `${window.location.origin}/admin`,
+      },
+    });
+    setBusy(false);
+    if (error) {
+      const lower = error.message.toLowerCase();
+      if (lower.includes("rate limit")) {
+        setMsg("Supabase email rate limit reached (2 emails/hour on default SMTP). Wait a bit, use Custom SMTP in Supabase Settings, or enter your last OTP below.");
+      } else {
+        setMsg(error.message);
+      }
+      return;
+    }
+    setCooldown(60);
+    setStep("verify");
+    setMsg(`OTP sent to ${ADMIN_EMAIL}. Check your inbox.`);
+  }
+
+  async function verifyOtp(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const parsed = otpSchema.safeParse({ token: otp });
+    if (!parsed.success) {
+      setMsg(parsed.error.issues[0]?.message ?? "Enter a valid OTP.");
+      return;
+    }
+    setBusy(true);
+    setMsg(null);
+    const { error } = await supabase.auth.verifyOtp({
+      email: ADMIN_EMAIL,
+      token: parsed.data.token,
+      type: "email",
+    });
+    setBusy(false);
+    if (error) setMsg(error.message);
+  }
+
+  if (step === "request") {
+    return (
+      <form onSubmit={sendOtp} className="mx-auto mt-10 max-w-sm space-y-4 rounded-2xl border border-border bg-card p-6">
+        <h1 className="font-display text-3xl">Shop dashboard</h1>
+        <p className="text-sm text-muted-foreground">Sign in with a one-time code sent to the owner account.</p>
+        <input
+          name="email"
+          type="email"
+          value={ADMIN_EMAIL}
+          readOnly
+          aria-label="Admin email"
+          className={`${input} cursor-not-allowed opacity-80`}
+        />
+        {msg && <p className="text-sm text-primary">{msg}</p>}
+        <button disabled={busy || cooldown > 0} className={`${btn} w-full`}>
+          {busy ? "Sending OTP…" : cooldown > 0 ? `Wait ${cooldown}s` : "Send OTP"}
+        </button>
+        <button
+          type="button"
+          onClick={() => { setStep("verify"); setMsg(null); }}
+          className="w-full text-sm text-muted-foreground hover:text-primary"
+        >
+          Already have a code? Enter OTP
+        </button>
+      </form>
+    );
+  }
+
+  return (
+    <form onSubmit={verifyOtp} className="mx-auto mt-10 max-w-sm space-y-4 rounded-2xl border border-border bg-card p-6">
+      <h1 className="font-display text-3xl">Enter OTP</h1>
+      <p className="text-sm text-muted-foreground">Enter the verification code sent to {ADMIN_EMAIL}.</p>
+      <input
+        name="otp"
+        type="text"
+        inputMode="numeric"
+        autoComplete="one-time-code"
+        placeholder="6-digit OTP"
+        maxLength={8}
+        value={otp}
+        onChange={(e) => setOtp(e.target.value)}
+        className={`${input} text-center tracking-[0.3em]`}
+        required
+      />
+      {msg && <p className="text-sm text-primary">{msg}</p>}
+      <button disabled={busy} className={`${btn} w-full`}>{busy ? "Verifying…" : "Verify & Sign in"}</button>
+      <div className="flex items-center justify-between text-sm text-muted-foreground">
+        <button type="button" disabled={busy || cooldown > 0} onClick={() => sendOtp()} className="hover:text-primary disabled:opacity-50">
+          {cooldown > 0 ? `Resend in ${cooldown}s` : "Resend OTP"}
+        </button>
+        <button type="button" disabled={busy} onClick={() => { setStep("request"); setOtp(""); setMsg(null); }} className="hover:text-primary">
+          Back
+        </button>
+      </div>
+    </form>
+  );
+}
+
+function Dashboard({ email }: { email: string }) {
+  const [tab, setTab] = useState<"cars" | "orders" | "customers" | "categories" | "video">("cars");
+  return (
+    <div>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="min-w-0">
+          <h1 className="font-display text-4xl">Shop dashboard</h1>
+          <p className="truncate text-sm text-muted-foreground">{email}</p>
+        </div>
+        <button className="rounded-full border border-border px-4 py-2 text-sm hover:border-primary" onClick={() => supabase.auth.signOut()}>Sign out</button>
+      </div>
+      <div className="mt-6 flex gap-2 overflow-x-auto">
+        {(["cars", "orders", "customers", "categories", "video"] as const).map((t) => (
+          <button key={t} onClick={() => setTab(t)} className={`shrink-0 rounded-full border px-4 py-1.5 text-sm capitalize ${tab === t ? "border-primary bg-primary text-primary-foreground" : "border-border"}`}>
+            {t === "video" ? "Homepage video" : t}
+          </button>
+        ))}
+      </div>
+      <div className="mt-6">
+        {tab === "cars" ? <CarsAdmin /> : tab === "orders" ? <OrdersAdmin /> : tab === "customers" ? <CustomersAdmin /> : tab === "categories" ? <CategoriesAdmin /> : <VideoAdmin />}
+      </div>
+    </div>
+  );
+}
+
+const carSchema = z.object({
+  name: z.string().trim().min(1, "Name is required").max(120),
+  category_id: z.string().uuid("Pick a category"),
+  price: z.coerce.number().min(0, "Price must be 0 or more").max(10000000),
+  description: z.string().trim().max(1000).optional(),
+  stock: z.enum(STOCK_OPTIONS),
+});
+
+function CarsAdmin() {
+  const qc = useQueryClient();
+  const cats = useQuery(categoriesQuery);
+  const cars = useQuery(carsQuery);
+  const [msg, setMsg] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [filter, setFilter] = useState("");
+
+  async function add(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const form = e.currentTarget;
+    const f = new FormData(form);
+    const p = carSchema.safeParse({
+      name: f.get("name"), category_id: f.get("category_id"), price: f.get("price"),
+      description: f.get("description") || undefined, stock: f.get("stock"),
+    });
+    if (!p.success) { setMsg(p.error.issues[0]?.message ?? "Check the form"); return; }
+    setBusy(true); setMsg(null);
+    try {
+      const file = f.get("image");
+      const image_url = file instanceof File && file.size > 0 ? await uploadMedia(file, "cars") : null;
+      const { error } = await supabase.from("cars").insert({ ...p.data, description: p.data.description ?? null, image_url });
+      if (error) throw error;
+      form.reset();
+      setMsg("Car added ✓");
+      qc.invalidateQueries({ queryKey: carsQuery.queryKey });
+    } catch (err) {
+      setMsg(err instanceof Error ? err.message : "Could not add the car");
+    } finally { setBusy(false); }
+  }
+
+  async function update(id: string, patch: { stock?: string; price?: number }) {
+    const { error } = await supabase.from("cars").update(patch).eq("id", id);
+    if (error) alert(error.message);
+    qc.invalidateQueries({ queryKey: carsQuery.queryKey });
+  }
+  async function remove(id: string) {
+    if (!confirm("Delete this car?")) return;
+    const { error } = await supabase.from("cars").delete().eq("id", id);
+    if (error) alert(error.message);
+    qc.invalidateQueries({ queryKey: carsQuery.queryKey });
+  }
+
+  const list = (cars.data ?? []).filter((c) => !filter || c.category_id === filter);
+
+  return (
+    <div className="grid gap-6 lg:grid-cols-[360px_minmax(0,1fr)]">
+      <form onSubmit={add} className="space-y-3 rounded-2xl border border-border bg-card p-5 lg:sticky lg:top-24 lg:self-start">
+        <h2 className="font-display text-2xl">Add a car</h2>
+        <input name="name" placeholder="Car name" className={input} required />
+        <select name="category_id" className={input} required defaultValue="">
+          <option value="" disabled>Category</option>
+          {(cats.data ?? []).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+        </select>
+        <div className="grid grid-cols-2 gap-3">
+          <input name="price" type="number" min="0" step="1" placeholder="Price (₹)" className={input} required />
+          <select name="stock" className={input} defaultValue="In stock">
+            {STOCK_OPTIONS.map((s) => <option key={s}>{s}</option>)}
+          </select>
+        </div>
+        <textarea name="description" rows={3} placeholder="Short description (optional)" className={input} />
+        <label className="block text-sm text-muted-foreground">Photo
+          <input name="image" type="file" accept="image/*" className="mt-1 block w-full text-sm file:mr-3 file:rounded-full file:border-0 file:bg-secondary file:px-3 file:py-1.5 file:text-foreground" />
+        </label>
+        {msg && <p className="text-sm text-primary">{msg}</p>}
+        <button disabled={busy} className={`${btn} w-full`}>{busy ? "Uploading…" : "Add car"}</button>
+      </form>
+
+      <div className="min-w-0">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h2 className="font-display text-2xl">Your cars ({list.length})</h2>
+          <select value={filter} onChange={(e) => setFilter(e.target.value)} className={`${input} w-auto`}>
+            <option value="">All categories</option>
+            {(cats.data ?? []).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
+          </select>
+        </div>
+        <ul className="mt-4 space-y-3">
+          {list.map((c) => (
+            <li key={c.id} className="grid grid-cols-[64px_minmax(0,1fr)] gap-3 rounded-xl border border-border bg-card p-3 sm:grid-cols-[64px_minmax(0,1fr)_auto] sm:items-center">
+              <div className="h-16 w-16 overflow-hidden rounded-lg bg-secondary">{c.image_url && <img src={c.image_url} alt="" className="h-full w-full object-cover" />}</div>
+              <div className="min-w-0">
+                <p className="truncate font-semibold">{c.name}</p>
+                <p className="text-xs text-muted-foreground">{cats.data?.find((x) => x.id === c.category_id)?.name ?? "No category"} · {formatINR(c.price)}</p>
+              </div>
+              <div className="col-span-2 flex flex-wrap items-center gap-2 sm:col-span-1">
+                <select value={c.stock} onChange={(e) => update(c.id, { stock: e.target.value })} className={`${input} w-auto py-1`}>
+                  {STOCK_OPTIONS.map((s) => <option key={s}>{s}</option>)}
+                </select>
+                <button onClick={() => { const v = prompt("New price (₹)", String(c.price)); if (v !== null && !isNaN(Number(v)) && Number(v) >= 0) update(c.id, { price: Number(v) }); }} className="rounded-full border border-border px-3 py-1 text-xs hover:border-primary">Price</button>
+                <button onClick={() => remove(c.id)} className="rounded-full border border-border px-3 py-1 text-xs text-destructive hover:border-destructive">Delete</button>
+              </div>
+            </li>
+          ))}
+          {list.length === 0 && <li className="rounded-xl border border-dashed border-border p-6 text-center text-sm text-muted-foreground">No cars yet. Add your first one.</li>}
+        </ul>
+      </div>
+    </div>
+  );
+}
+
+function CategoriesAdmin() {
+  const qc = useQueryClient();
+  const cats = useQuery(categoriesQuery);
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<string | null>(null);
+  const refresh = () => qc.invalidateQueries({ queryKey: categoriesQuery.queryKey });
+
+  async function add(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    const form = e.currentTarget;
+    const f = new FormData(form);
+    const name = z.string().trim().min(1).max(60).safeParse(f.get("name"));
+    if (!name.success) { setMsg("Enter a category name"); return; }
+    setBusy(true); setMsg(null);
+    try {
+      const file = f.get("image");
+      const image_url = file instanceof File && file.size > 0 ? await uploadMedia(file, "categories") : null;
+      const { error } = await supabase.from("categories").insert({ name: name.data, image_url, sort_order: (cats.data?.length ?? 0) + 1 });
+      if (error) throw error;
+      form.reset(); refresh(); setMsg("Category added ✓");
+    } catch (err) { setMsg(err instanceof Error ? err.message : "Could not add"); } finally { setBusy(false); }
+  }
+  async function setImage(id: string, file: File) {
+    try {
+      const image_url = await uploadMedia(file, "categories");
+      const { error } = await supabase.from("categories").update({ image_url }).eq("id", id);
+      if (error) throw error;
+      refresh();
+    } catch (err) { alert(err instanceof Error ? err.message : "Upload failed"); }
+  }
+  async function remove(id: string) {
+    if (!confirm("Delete this category? Cars in it will stay but lose their category.")) return;
+    const { error } = await supabase.from("categories").delete().eq("id", id);
+    if (error) alert(error.message);
+    refresh(); qc.invalidateQueries({ queryKey: carsQuery.queryKey });
+  }
+
+  return (
+    <div className="grid gap-6 lg:grid-cols-[360px_minmax(0,1fr)]">
+      <form onSubmit={add} className="space-y-3 rounded-2xl border border-border bg-card p-5 lg:self-start">
+        <h2 className="font-display text-2xl">Add a category</h2>
+        <input name="name" placeholder="e.g. Majorette" className={input} />
+        <label className="block text-sm text-muted-foreground">Cover photo
+          <input name="image" type="file" accept="image/*" className="mt-1 block w-full text-sm file:mr-3 file:rounded-full file:border-0 file:bg-secondary file:px-3 file:py-1.5 file:text-foreground" />
+        </label>
+        {msg && <p className="text-sm text-primary">{msg}</p>}
+        <button disabled={busy} className={`${btn} w-full`}>{busy ? "Saving…" : "Add category"}</button>
+      </form>
+      <ul className="grid gap-3 sm:grid-cols-2">
+        {(cats.data ?? []).map((c) => (
+          <li key={c.id} className="overflow-hidden rounded-xl border border-border bg-card">
+            <div className="relative aspect-[16/9] bg-secondary">
+              {c.image_url && <img src={c.image_url} alt="" className="h-full w-full object-cover" />}
+              <span className="absolute inset-0 grid place-items-center bg-background/40 font-display text-2xl">{c.name}</span>
+            </div>
+            <div className="flex items-center justify-between gap-2 p-3">
+              <label className="cursor-pointer rounded-full border border-border px-3 py-1 text-xs hover:border-primary">
+                {c.image_url ? "Change photo" : "Add photo"}
+                <input type="file" accept="image/*" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; if (f) setImage(c.id, f); }} />
+              </label>
+              <button onClick={() => remove(c.id)} className="rounded-full border border-border px-3 py-1 text-xs text-destructive hover:border-destructive">Delete</button>
+            </div>
+          </li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
+function VideoAdmin() {
+  const qc = useQueryClient();
+  const settings = useQuery(settingsQuery);
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<string | null>(null);
+
+  async function upload(file: File) {
+    if (file.size > 50 * 1024 * 1024) { setMsg("Video must be under 50 MB"); return; }
+    setBusy(true); setMsg(null);
+    try {
+      const url = await uploadMedia(file, "video");
+      const { error } = await supabase.from("site_settings").update({ hero_video_url: url, updated_at: new Date().toISOString() }).eq("id", 1);
+      if (error) throw error;
+      qc.invalidateQueries({ queryKey: settingsQuery.queryKey });
+      setMsg("Homepage video updated ✓");
+    } catch (err) { setMsg(err instanceof Error ? err.message : "Upload failed"); } finally { setBusy(false); }
+  }
+  async function clear() {
+    await supabase.from("site_settings").update({ hero_video_url: null }).eq("id", 1);
+    qc.invalidateQueries({ queryKey: settingsQuery.queryKey });
+  }
+
+  const url = settings.data?.hero_video_url;
+  return (
+    <div className="max-w-2xl space-y-4 rounded-2xl border border-border bg-card p-5">
+      <h2 className="font-display text-2xl">Homepage video</h2>
+      <p className="text-sm text-muted-foreground">This plays silently on a loop at the top of the homepage. Use an MP4 under 50 MB; a short 10–30 second clip works best.</p>
+      {url ? <video src={url} controls muted className="aspect-video w-full rounded-xl bg-background object-cover" /> : <p className="rounded-xl border border-dashed border-border p-8 text-center text-sm text-muted-foreground">No video yet</p>}
+      <div className="flex flex-wrap gap-3">
+        <label className={`${btn} cursor-pointer`}>
+          {busy ? "Uploading…" : url ? "Replace video" : "Upload video"}
+          <input type="file" accept="video/mp4,video/webm,video/quicktime" className="hidden" disabled={busy} onChange={(e) => { const f = e.target.files?.[0]; if (f) upload(f); }} />
+        </label>
+        {url && <button onClick={clear} className="rounded-full border border-border px-4 py-2 text-sm hover:border-primary">Remove</button>}
+      </div>
+      {msg && <p className="text-sm text-primary">{msg}</p>}
+    </div>
+  );
+}
+
+function OrdersAdmin() {
+  const qc = useQueryClient();
+  const orders = useQuery({ queryKey: ["admin-orders"], queryFn: () => fetchOrders() });
+  const profiles = useQuery(adminProfilesQuery);
+
+  async function updateStatus(id: string, status: string) {
+    const { error } = await supabase.from("orders").update({ status, updated_at: new Date().toISOString() }).eq("id", id);
+    if (error) { alert(error.message); return; }
+    qc.invalidateQueries({ queryKey: ["admin-orders"] });
+  }
+
+  return (
+    <section>
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div><h2 className="font-display text-3xl">Customer orders</h2><p className="mt-1 text-sm text-muted-foreground">Contact customers and update each order as it moves towards delivery.</p></div>
+        <span className="rounded-full bg-secondary px-3 py-1 text-sm">{orders.data?.length ?? 0} orders</span>
+      </div>
+      {orders.isLoading ? <p className="mt-6 text-muted-foreground">Loading orders…</p> : !orders.data?.length ? (
+        <p className="mt-6 rounded-2xl border border-dashed border-border p-10 text-center text-muted-foreground">No customer orders yet.</p>
+      ) : (
+        <div className="mt-6 space-y-4">{orders.data.map((order) => {
+          const email = profiles.data?.find((profile) => profile.id === order.user_id)?.email;
+          return (
+            <article key={order.id} className="rounded-2xl border border-border bg-card p-4 sm:p-5">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div><h3 className="font-display text-2xl">Order #{order.order_number}</h3><p className="mt-1 text-xs text-muted-foreground">{new Date(order.created_at).toLocaleString("en-IN")}</p></div>
+                <strong className="font-display text-2xl text-primary">{formatINR(order.total)}</strong>
+              </div>
+              <div className="mt-4 grid gap-4 md:grid-cols-2">
+                <div className="rounded-xl bg-secondary p-4 text-sm">
+                  <p className="font-semibold">{order.full_name}</p>
+                  <a href={`tel:${order.phone}`} className="mt-1 block text-primary">{order.phone}</a>
+                  {email && <p className="mt-1 break-all text-xs text-muted-foreground">{email}</p>}
+                  <p className="mt-3 leading-6 text-muted-foreground">{order.address}<br />{order.city}, {order.state} — {order.postal_code}</p>
+                </div>
+                <div>
+                  <ul className="space-y-2 text-sm">{order.items.map((item) => <li key={item.id} className="flex justify-between gap-3"><span>{item.car_name} × {item.quantity}</span><span className="shrink-0">{formatINR(item.unit_price * item.quantity)}</span></li>)}</ul>
+                  <p className="mt-3 text-xs text-muted-foreground">Online payment: <strong className="text-foreground">{order.payment_status}</strong></p>
+                </div>
+              </div>
+              <label className="mt-4 flex flex-wrap items-center gap-3 text-sm">Order status
+                <select value={order.status} onChange={(event) => updateStatus(order.id, event.target.value)} className={`${input} w-auto`}>
+                  {ORDER_STATUSES.map((status) => <option key={status}>{status}</option>)}
+                </select>
+              </label>
+            </article>
+          );
+        })}</div>
+      )}
+    </section>
+  );
+}
+
+function CustomersAdmin() {
+  const profiles = useQuery(adminProfilesQuery);
+  return (
+    <section>
+      <div className="flex flex-wrap items-end justify-between gap-3">
+        <div><h2 className="font-display text-3xl">Registered customers</h2><p className="mt-1 text-sm text-muted-foreground">Everyone who has signed in, including customers who have not ordered yet.</p></div>
+        <span className="rounded-full bg-secondary px-3 py-1 text-sm">{profiles.data?.length ?? 0} customers</span>
+      </div>
+      {profiles.isLoading ? <p className="mt-6 text-muted-foreground">Loading customers…</p> : !profiles.data?.length ? (
+        <p className="mt-6 rounded-2xl border border-dashed border-border p-10 text-center text-muted-foreground">No registered customers yet.</p>
+      ) : (
+        <div className="mt-6 grid gap-3 md:grid-cols-2">{profiles.data.map((profile) => (
+          <article key={profile.id} className="rounded-2xl border border-border bg-card p-4">
+            <div className="flex items-start justify-between gap-3">
+              <div className="min-w-0"><h3 className="truncate font-semibold">{profile.full_name || "Details not completed"}</h3><p className="truncate text-xs text-muted-foreground">{profile.email}</p></div>
+              <span className={`shrink-0 rounded-full px-2.5 py-1 text-[10px] font-semibold ${profile.full_name && profile.phone && profile.address ? "bg-primary text-primary-foreground" : "bg-secondary text-muted-foreground"}`}>{profile.full_name && profile.phone && profile.address ? "Details saved" : "Signed in"}</span>
+            </div>
+            <div className="mt-3 text-sm">
+              {profile.phone ? <a href={`tel:${profile.phone}`} className="text-primary">{profile.phone}</a> : <p className="text-muted-foreground">No phone saved</p>}
+              <p className="mt-2 leading-6 text-muted-foreground">{profile.address ? <>{profile.address}<br />{profile.city}, {profile.state} — {profile.postal_code}</> : "No delivery address saved"}</p>
+              <p className="mt-3 text-xs text-muted-foreground">Joined {new Date(profile.created_at).toLocaleDateString("en-IN")}</p>
+            </div>
+          </article>
+        ))}</div>
+      )}
+    </section>
+  );
+}

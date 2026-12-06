@@ -1,0 +1,62 @@
+DROP POLICY "Customers place own orders" ON public.orders;
+DROP POLICY "Customers add cars to own orders" ON public.order_items;
+
+CREATE OR REPLACE FUNCTION public.place_order(items jsonb)
+RETURNS uuid
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_profile public.profiles%ROWTYPE;
+  v_order_id uuid;
+  v_item jsonb;
+  v_car public.cars%ROWTYPE;
+  v_quantity integer;
+  v_total numeric := 0;
+BEGIN
+  IF auth.uid() IS NULL THEN
+    RAISE EXCEPTION 'Please sign in to place an order';
+  END IF;
+  SELECT * INTO v_profile FROM public.profiles WHERE id = auth.uid();
+  IF NOT FOUND OR NULLIF(btrim(v_profile.full_name), '') IS NULL
+    OR NULLIF(btrim(v_profile.phone), '') IS NULL
+    OR NULLIF(btrim(v_profile.address), '') IS NULL
+    OR NULLIF(btrim(v_profile.city), '') IS NULL
+    OR NULLIF(btrim(v_profile.state), '') IS NULL
+    OR NULLIF(btrim(v_profile.postal_code), '') IS NULL THEN
+    RAISE EXCEPTION 'Please complete your delivery details before ordering';
+  END IF;
+  IF jsonb_typeof(items) IS DISTINCT FROM 'array'
+    OR jsonb_array_length(items) = 0
+    OR jsonb_array_length(items) > 20 THEN
+    RAISE EXCEPTION 'Your cart must contain between 1 and 20 cars';
+  END IF;
+
+  INSERT INTO public.orders (user_id, full_name, phone, address, city, state, postal_code)
+  VALUES (auth.uid(), btrim(v_profile.full_name), btrim(v_profile.phone), btrim(v_profile.address), btrim(v_profile.city), btrim(v_profile.state), btrim(v_profile.postal_code))
+  RETURNING id INTO v_order_id;
+
+  FOR v_item IN SELECT value FROM jsonb_array_elements(items) LOOP
+    v_quantity := (v_item ->> 'quantity')::integer;
+    IF v_quantity < 1 OR v_quantity > 20 THEN
+      RAISE EXCEPTION 'Quantity must be between 1 and 20';
+    END IF;
+    SELECT * INTO v_car FROM public.cars WHERE id = (v_item ->> 'car_id')::uuid;
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'A car in your cart is no longer available';
+    END IF;
+    IF v_car.stock = 'Sold out' THEN
+      RAISE EXCEPTION '% is sold out', v_car.name;
+    END IF;
+    INSERT INTO public.order_items (order_id, car_id, car_name, image_url, unit_price, quantity)
+    VALUES (v_order_id, v_car.id, v_car.name, v_car.image_url, v_car.price, v_quantity);
+    v_total := v_total + (v_car.price * v_quantity);
+  END LOOP;
+
+  UPDATE public.orders SET total = v_total WHERE id = v_order_id;
+  RETURN v_order_id;
+END;
+$$;
+REVOKE ALL ON FUNCTION public.place_order(jsonb) FROM public, anon;
+GRANT EXECUTE ON FUNCTION public.place_order(jsonb) TO authenticated, service_role;

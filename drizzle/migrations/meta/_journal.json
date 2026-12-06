@@ -1,0 +1,41 @@
+{
+  "version": "7",
+  "dialect": "postgresql",
+  "entries": [
+    {
+      "idx": 0,
+      "version": "7",
+      "when": 1796398553122,
+      "tag": "0000_migration",
+      "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1796543139089,
+      "tag": "0001_add_customer_profiles_and_orders",
+      "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1796543168497,
+      "tag": "0002_use_online_payment_pending_orders",
+      "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1796543294468,
+      "tag": "0003_secure_atomic_order_placement",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1796543353633,
+      "tag": "0004_restrict_auth_trigger_functions",
+      "breakpoints": true
+    }
+  ]
+}
