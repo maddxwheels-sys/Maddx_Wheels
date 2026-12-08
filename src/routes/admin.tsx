@@ -213,6 +213,7 @@ const carSchema = z.object({
   name: z.string().trim().min(1, "Name is required").max(120),
   category_id: z.string().uuid("Pick a category"),
   price: z.coerce.number().min(0, "Price must be 0 or more").max(10000000),
+  quantity: z.coerce.number().int().min(1, "Quantity must be at least 1").max(10000),
   description: z.string().trim().max(1000).optional(),
   stock: z.enum(STOCK_OPTIONS),
 });
@@ -231,7 +232,7 @@ function CarsAdmin() {
     const f = new FormData(form);
     const p = carSchema.safeParse({
       name: f.get("name"), category_id: f.get("category_id"), price: f.get("price"),
-      description: f.get("description") || undefined, stock: f.get("stock"),
+      quantity: f.get("quantity"), description: f.get("description") || undefined, stock: f.get("stock"),
     });
     if (!p.success) { setMsg(p.error.issues[0]?.message ?? "Check the form"); return; }
     setBusy(true); setMsg(null);
@@ -248,7 +249,7 @@ function CarsAdmin() {
     } finally { setBusy(false); }
   }
 
-  async function update(id: string, patch: { stock?: string; price?: number }) {
+  async function update(id: string, patch: { stock?: string; price?: number; quantity?: number }) {
     const { error } = await supabase.from("cars").update(patch).eq("id", id);
     if (error) alert(error.message);
     qc.invalidateQueries({ queryKey: carsQuery.queryKey });
@@ -271,8 +272,9 @@ function CarsAdmin() {
           <option value="" disabled>Category</option>
           {(cats.data ?? []).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
         </select>
-        <div className="grid grid-cols-2 gap-3">
+        <div className="grid grid-cols-3 gap-3">
           <input name="price" type="number" min="0" step="1" placeholder="Price (₹)" className={input} required />
+          <input name="quantity" type="number" min="1" step="1" placeholder="Qty" defaultValue="1" className={input} required />
           <select name="stock" className={input} defaultValue="In stock">
             {STOCK_OPTIONS.map((s) => <option key={s}>{s}</option>)}
           </select>
@@ -299,13 +301,14 @@ function CarsAdmin() {
               <div className="h-16 w-16 overflow-hidden rounded-lg bg-secondary">{c.image_url && <img src={c.image_url} alt="" className="h-full w-full object-cover" />}</div>
               <div className="min-w-0">
                 <p className="truncate font-semibold">{c.name}</p>
-                <p className="text-xs text-muted-foreground">{cats.data?.find((x) => x.id === c.category_id)?.name ?? "No category"} · {formatINR(c.price)}</p>
+                <p className="text-xs text-muted-foreground">{cats.data?.find((x) => x.id === c.category_id)?.name ?? "No category"} · {formatINR(c.price)} · Qty: {c.quantity}</p>
               </div>
               <div className="col-span-2 flex flex-wrap items-center gap-2 sm:col-span-1">
                 <select value={c.stock} onChange={(e) => update(c.id, { stock: e.target.value })} className={`${input} w-auto py-1`}>
                   {STOCK_OPTIONS.map((s) => <option key={s}>{s}</option>)}
                 </select>
                 <button onClick={() => { const v = prompt("New price (₹)", String(c.price)); if (v !== null && !isNaN(Number(v)) && Number(v) >= 0) update(c.id, { price: Number(v) }); }} className="rounded-full border border-border px-3 py-1 text-xs hover:border-primary">Price</button>
+                <button onClick={() => { const v = prompt("New quantity (0 deletes the car)", String(c.quantity)); if (v !== null && Number.isInteger(Number(v)) && Number(v) >= 0) { if (Number(v) === 0) remove(c.id); else update(c.id, { quantity: Number(v) }); } }} className="rounded-full border border-border px-3 py-1 text-xs hover:border-primary">Qty</button>
                 <button onClick={() => remove(c.id)} className="rounded-full border border-border px-3 py-1 text-xs text-destructive hover:border-destructive">Delete</button>
               </div>
             </li>

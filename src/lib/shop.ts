@@ -9,6 +9,7 @@ export type Car = {
   description: string | null;
   image_url: string | null;
   stock: string;
+  quantity: number;
   created_at: string;
 };
 

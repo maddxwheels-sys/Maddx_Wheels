@@ -23,6 +23,7 @@ export type Database = {
           image_url: string | null
           name: string
           price: number
+          quantity: number
           stock: string
         }
         ComputedFields: never
@@ -34,6 +35,7 @@ export type Database = {
           image_url?: string | null
           name: string
           price?: number
+          quantity?: number
           stock?: string
         }
         Update: {
@@ -44,6 +46,7 @@ export type Database = {
           image_url?: string | null
           name?: string
           price?: number
+          quantity?: number
           stock?: string
         }
         Relationships: [

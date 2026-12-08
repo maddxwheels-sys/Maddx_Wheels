@@ -121,8 +121,11 @@ CREATE TABLE IF NOT EXISTS public.cars (
   description text,
   image_url text,
   stock text NOT NULL DEFAULT 'In stock',
+  quantity integer NOT NULL DEFAULT 1 CHECK (quantity >= 0),
   created_at timestamptz NOT NULL DEFAULT now()
 );
+
+ALTER TABLE public.cars ADD COLUMN IF NOT EXISTS quantity integer NOT NULL DEFAULT 1 CHECK (quantity >= 0);
 
 CREATE INDEX IF NOT EXISTS cars_category_created_idx ON public.cars (category_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS cars_created_idx ON public.cars (created_at DESC);
@@ -366,6 +369,7 @@ DECLARE
   v_car public.cars%ROWTYPE;
   v_quantity integer;
   v_total numeric := 0;
+  v_remaining integer;
 BEGIN
   IF auth.uid() IS NULL THEN
     RAISE EXCEPTION 'Please sign in to place an order';
@@ -394,16 +398,26 @@ BEGIN
     IF v_quantity < 1 OR v_quantity > 20 THEN
       RAISE EXCEPTION 'Quantity must be between 1 and 20';
     END IF;
-    SELECT * INTO v_car FROM public.cars WHERE id = (v_item ->> 'car_id')::uuid;
+    SELECT * INTO v_car FROM public.cars WHERE id = (v_item ->> 'car_id')::uuid FOR UPDATE;
     IF NOT FOUND THEN
       RAISE EXCEPTION 'A car in your cart is no longer available';
     END IF;
-    IF v_car.stock = 'Sold out' THEN
+    IF v_car.stock = 'Sold out' OR v_car.quantity <= 0 THEN
       RAISE EXCEPTION '% is sold out', v_car.name;
+    END IF;
+    IF v_quantity > v_car.quantity THEN
+      RAISE EXCEPTION 'Only % left for %', v_car.quantity, v_car.name;
     END IF;
     INSERT INTO public.order_items (order_id, car_id, car_name, image_url, unit_price, quantity)
     VALUES (v_order_id, v_car.id, v_car.name, v_car.image_url, v_car.price, v_quantity);
     v_total := v_total + (v_car.price * v_quantity);
+
+    v_remaining := v_car.quantity - v_quantity;
+    IF v_remaining <= 0 THEN
+      DELETE FROM public.cars WHERE id = v_car.id;
+    ELSE
+      UPDATE public.cars SET quantity = v_remaining WHERE id = v_car.id;
+    END IF;
   END LOOP;
 
   UPDATE public.orders SET total = v_total WHERE id = v_order_id;

@@ -6,6 +6,7 @@ import { SiteHeader } from "@/components/SiteHeader";
 import { useCart } from "@/components/CartProvider";
 import { supabase } from "@/integrations/supabase/client";
 import { isProfileComplete, sessionQuery } from "@/lib/commerce";
+import { carsQuery } from "@/lib/shop";
 import { formatINR } from "@/lib/format";
 
 export const Route = createFileRoute("/cart")({
@@ -45,6 +46,7 @@ function CartPage() {
     cart.clear();
     setPlaced(true);
     qc.invalidateQueries({ queryKey: ["my-orders", user.id] });
+    qc.invalidateQueries({ queryKey: carsQuery.queryKey });
   }
 
   return (
