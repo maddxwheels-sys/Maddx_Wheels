@@ -13,6 +13,7 @@ import { useEffect, type ReactNode } from "react";
 import appCss from "../styles.css?url";
 import { CartProvider } from "@/components/CartProvider";
 import { FloatingCartBar } from "@/components/FloatingCartBar";
+import { WhatsAppButton } from "@/components/WhatsAppButton";
 import { supabase } from "@/integrations/supabase/client";
 
 function NotFoundComponent() {
@@ -140,6 +141,7 @@ function RootComponent() {
         {/* Required: nested routes render here. Removing <Outlet /> breaks all child routes. */}
         <Outlet />
         <FloatingCartBar />
+        <WhatsAppButton />
       </CartProvider>
     </QueryClientProvider>
   );
