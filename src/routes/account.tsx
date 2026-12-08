@@ -4,7 +4,7 @@ import { useState, type FormEvent } from "react";
 import { SiteHeader } from "@/components/SiteHeader";
 import { GoogleSignInButton } from "@/components/GoogleSignInButton";
 import { supabase } from "@/integrations/supabase/client";
-import { fetchOrders, isProfileComplete, profileSchema, sessionQuery } from "@/lib/commerce";
+import { fetchOrders, isAdminEmail, isProfileComplete, profileSchema, sessionQuery } from "@/lib/commerce";
 import { formatINR } from "@/lib/format";
 
 export const Route = createFileRoute("/account")({
@@ -72,7 +72,14 @@ function AccountPage() {
                 <h1 className="mt-1 font-display text-4xl sm:text-5xl">Your collector hub</h1>
                 <p className="mt-2 truncate text-sm text-muted-foreground">{user.email}</p>
               </div>
-              <button onClick={signOut} className="rounded-full border border-border px-4 py-2 text-sm hover:border-primary">Sign out</button>
+              <div className="flex flex-wrap gap-2">
+                {isAdminEmail(user.email) && (
+                  <Link to="/admin" className="rounded-full bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground hover:opacity-90">
+                    Open Dashboard
+                  </Link>
+                )}
+                <button onClick={signOut} className="rounded-full border border-border px-4 py-2 text-sm hover:border-primary">Sign out</button>
+              </div>
             </div>
             <div className="mt-8 grid items-start gap-6 lg:grid-cols-[400px_minmax(0,1fr)]">
               <section className="rounded-2xl border border-border bg-card p-5 sm:p-6">

@@ -7,7 +7,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { carsQuery, categoriesQuery, settingsQuery, uploadMedia, STOCK_OPTIONS } from "@/lib/shop";
 import { formatINR } from "@/lib/format";
 import { SiteHeader } from "@/components/SiteHeader";
-import { adminProfilesQuery, fetchOrders, ORDER_STATUSES } from "@/lib/commerce";
+import { ADMIN_EMAIL, adminProfilesQuery, fetchOrders, isAdminEmail, ORDER_STATUSES } from "@/lib/commerce";
 
 export const Route = createFileRoute("/admin")({
   head: () => ({ meta: [
@@ -24,7 +24,6 @@ export const Route = createFileRoute("/admin")({
 
 const input = "w-full rounded-lg border border-input bg-background px-3 py-2 text-sm outline-hidden focus:border-primary";
 const btn = "rounded-full bg-primary px-5 py-2 text-sm font-semibold text-primary-foreground hover:opacity-90 disabled:opacity-50";
-const ADMIN_EMAIL = "maddxwheels@gmail.com";
 
 function AdminPage() {
   const [user, setUser] = useState<User | null>(null);
@@ -39,7 +38,7 @@ function AdminPage() {
 
   useEffect(() => {
     if (!user) { setIsAdmin(null); return; }
-    if (user.email?.toLowerCase() !== ADMIN_EMAIL) {
+    if (!isAdminEmail(user.email)) {
       setIsAdmin(false);
       return;
     }

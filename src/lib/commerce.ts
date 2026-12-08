@@ -7,6 +7,12 @@ export type Order = Tables<"orders">;
 export type OrderItem = Tables<"order_items">;
 export type OrderWithItems = Order & { items: OrderItem[] };
 
+export const ADMIN_EMAIL = "maddxwheels@gmail.com";
+
+export function isAdminEmail(email: string | null | undefined): boolean {
+  return email?.toLowerCase() === ADMIN_EMAIL;
+}
+
 export const ORDER_STATUSES = ["Placed", "Confirmed", "Packed", "Out for delivery", "Delivered", "Cancelled"] as const;
 
 export const profileSchema = z.object({
