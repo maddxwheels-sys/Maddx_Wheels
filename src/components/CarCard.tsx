@@ -1,3 +1,5 @@
+import { useEffect, useState } from "react";
+import { Minus, Plus } from "lucide-react";
 import { useCart } from "@/components/CartProvider";
 import { formatINR } from "@/lib/format";
 import type { Car } from "@/lib/shop";
@@ -8,6 +10,18 @@ export function CarCard({ car, category }: { car: Car; category?: string | undef
   const cartLine = cart.lines.find((line) => line.car_id === car.id);
   const inCart = !!cartLine;
   const atLimit = (cartLine?.quantity ?? 0) >= car.quantity;
+  const [justAdded, setJustAdded] = useState(false);
+
+  useEffect(() => {
+    if (!justAdded) return;
+    const t = setTimeout(() => setJustAdded(false), 1500);
+    return () => clearTimeout(t);
+  }, [justAdded]);
+
+  function handleAdd() {
+    cart.add(car);
+    setJustAdded(true);
+  }
 
   return (
     <article className="group flex flex-col overflow-hidden rounded-2xl border border-border bg-card transition hover:-translate-y-1 hover:border-primary">
@@ -40,13 +54,41 @@ export function CarCard({ car, category }: { car: Car; category?: string | undef
         )}
         <div className="mt-auto flex flex-wrap items-center justify-between gap-2 pt-3">
           <span className="font-display text-xl text-primary sm:text-2xl">{formatINR(car.price)}</span>
-          <button
-            disabled={sold || atLimit}
-            onClick={() => cart.add(car)}
-            className="rounded-full border border-primary px-3 py-1.5 text-xs font-semibold hover:bg-primary hover:text-primary-foreground disabled:cursor-not-allowed disabled:border-border disabled:text-muted-foreground"
-          >
-            {sold ? "Unavailable" : atLimit ? "Max in cart" : inCart ? "Add another" : "Add to cart"}
-          </button>
+          {inCart && cartLine ? (
+            <div className="inline-flex items-center rounded-full border border-primary bg-primary/10">
+              <button
+                type="button"
+                aria-label={`Decrease ${car.name} quantity`}
+                onClick={() => cart.setQuantity(car.id, cartLine.quantity - 1)}
+                className="rounded-l-full p-1.5 text-primary transition hover:bg-primary hover:text-primary-foreground"
+              >
+                <Minus className="h-3.5 w-3.5" />
+              </button>
+              <span className="min-w-6 px-1 text-center text-xs font-semibold tabular-nums">{cartLine.quantity}</span>
+              <button
+                type="button"
+                aria-label={`Increase ${car.name} quantity`}
+                disabled={atLimit || cartLine.quantity >= 20}
+                onClick={handleAdd}
+                className="rounded-r-full p-1.5 text-primary transition hover:bg-primary hover:text-primary-foreground disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                <Plus className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              disabled={sold}
+              onClick={handleAdd}
+              className={`rounded-full border px-3 py-1.5 text-xs font-semibold transition disabled:cursor-not-allowed disabled:border-border disabled:text-muted-foreground ${
+                justAdded
+                  ? "border-primary bg-primary text-primary-foreground"
+                  : "border-primary hover:bg-primary hover:text-primary-foreground"
+              }`}
+            >
+              {justAdded ? "Added ✓" : sold ? "Unavailable" : "Add to cart"}
+            </button>
+          )}
         </div>
       </div>
     </article>

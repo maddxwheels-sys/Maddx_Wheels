@@ -14,6 +14,7 @@ type CartContextValue = {
   lines: CartLine[];
   count: number;
   total: number;
+  lastAdded: string | null;
   add: (car: Car) => void;
   remove: (carId: string) => void;
   setQuantity: (carId: string, quantity: number) => void;
@@ -26,6 +27,13 @@ const STORAGE_KEY = "maddx-cart-v1";
 export function CartProvider({ children }: { children: ReactNode }) {
   const [lines, setLines] = useState<CartLine[]>([]);
   const [loaded, setLoaded] = useState(false);
+  const [lastAdded, setLastAdded] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!lastAdded) return;
+    const t = setTimeout(() => setLastAdded(null), 2500);
+    return () => clearTimeout(t);
+  }, [lastAdded]);
 
   useEffect(() => {
     try {
@@ -47,18 +55,22 @@ export function CartProvider({ children }: { children: ReactNode }) {
     lines,
     count: lines.reduce((sum, line) => sum + line.quantity, 0),
     total: lines.reduce((sum, line) => sum + line.price * line.quantity, 0),
-    add: (car) => setLines((current) => {
-      const existing = current.find((line) => line.car_id === car.id);
-      if (existing) return current.map((line) => line.car_id === car.id ? { ...line, quantity: Math.min(20, line.quantity + 1) } : line);
-      if (current.length >= 20) return current;
-      return [...current, { car_id: car.id, name: car.name, price: car.price, image_url: car.image_url, stock: car.stock, quantity: 1 }];
-    }),
+    lastAdded,
+    add: (car) => {
+      setLastAdded(car.name);
+      setLines((current) => {
+        const existing = current.find((line) => line.car_id === car.id);
+        if (existing) return current.map((line) => line.car_id === car.id ? { ...line, quantity: Math.min(20, line.quantity + 1) } : line);
+        if (current.length >= 20) return current;
+        return [...current, { car_id: car.id, name: car.name, price: car.price, image_url: car.image_url, stock: car.stock, quantity: 1 }];
+      });
+    },
     remove: (carId) => setLines((current) => current.filter((line) => line.car_id !== carId)),
     setQuantity: (carId, quantity) => setLines((current) => quantity < 1
       ? current.filter((line) => line.car_id !== carId)
       : current.map((line) => line.car_id === carId ? { ...line, quantity: Math.min(20, quantity) } : line)),
-    clear: () => setLines([]),
-  }), [lines]);
+    clear: () => { setLines([]); setLastAdded(null); },
+  }), [lines, lastAdded]);
 
   return <CartContext.Provider value={value}>{children}</CartContext.Provider>;
 }
