@@ -4,10 +4,45 @@ import { useState } from "react";
 import { Minus, Plus, Trash2 } from "lucide-react";
 import { SiteHeader } from "@/components/SiteHeader";
 import { useCart } from "@/components/CartProvider";
-import { supabase } from "@/integrations/supabase/client";
-import { isProfileComplete, sessionQuery } from "@/lib/commerce";
+import { sessionQuery } from "@/lib/commerce";
+import { createCheckoutOrder, verifyCheckoutPayment } from "@/lib/razorpay.functions";
 import { carsQuery } from "@/lib/shop";
 import { formatINR } from "@/lib/format";
+
+type RazorpayResponse = {
+  razorpay_order_id: string;
+  razorpay_payment_id: string;
+  razorpay_signature: string;
+};
+
+type RazorpayInstance = {
+  open: () => void;
+  on: (event: string, cb: (res: { error?: { description?: string } }) => void) => void;
+};
+
+declare global {
+  interface Window {
+    Razorpay?: new (options: Record<string, unknown>) => RazorpayInstance;
+  }
+}
+
+function loadRazorpayScript(): Promise<void> {
+  if (typeof window !== "undefined" && window.Razorpay) return Promise.resolve();
+  return new Promise((resolve, reject) => {
+    const existing = document.querySelector<HTMLScriptElement>('script[src="https://checkout.razorpay.com/v1/checkout.js"]');
+    if (existing) {
+      existing.addEventListener("load", () => resolve(), { once: true });
+      existing.addEventListener("error", () => reject(new Error("Could not load Razorpay checkout.")), { once: true });
+      return;
+    }
+    const script = document.createElement("script");
+    script.src = "https://checkout.razorpay.com/v1/checkout.js";
+    script.async = true;
+    script.onload = () => resolve();
+    script.onerror = () => reject(new Error("Could not load Razorpay checkout."));
+    document.body.appendChild(script);
+  });
+}
 
 export const Route = createFileRoute("/cart")({
   head: () => ({
@@ -36,17 +71,57 @@ function CartPage() {
 
   async function checkout() {
     if (!user) { await navigate({ to: "/account", search: { next: "cart" } }); return; }
-    const { data: profile, error: profileError } = await supabase.from("profiles").select("*").eq("id", user.id).maybeSingle();
-    if (profileError) { setError(profileError.message); return; }
-    if (!isProfileComplete(profile)) { await navigate({ to: "/account", search: { next: "cart" } }); return; }
-    setBusy(true); setError(null);
-    const { error } = await supabase.rpc("place_order", { items: cart.lines.map((line) => ({ car_id: line.car_id, quantity: line.quantity })) });
-    setBusy(false);
-    if (error) { setError(error.message); return; }
-    cart.clear();
-    setPlaced(true);
-    qc.invalidateQueries({ queryKey: ["my-orders", user.id] });
-    qc.invalidateQueries({ queryKey: carsQuery.queryKey });
+    const items = cart.lines.map((line) => ({ car_id: line.car_id, quantity: line.quantity }));
+    setBusy(true);
+    setError(null);
+    try {
+      const orderRes = await createCheckoutOrder({ data: { items } });
+      if (!orderRes.ok) {
+        setBusy(false);
+        await navigate({ to: "/account", search: { next: "cart" } });
+        return;
+      }
+
+      await loadRazorpayScript();
+      if (!window.Razorpay) throw new Error("Razorpay checkout failed to initialize.");
+
+      const rzp = new window.Razorpay({
+        key: orderRes.keyId,
+        amount: orderRes.amount,
+        currency: orderRes.currency,
+        order_id: orderRes.orderId,
+        name: "Maddx Wheels",
+        description: "Hot Wheels, Die-cast & RC Cars",
+        prefill: orderRes.prefill,
+        theme: { color: "#e11d48" },
+        modal: {
+          ondismiss: () => setBusy(false),
+        },
+        handler: async (payment: RazorpayResponse) => {
+          try {
+            await verifyCheckoutPayment({ data: { ...payment, items } });
+            cart.clear();
+            setPlaced(true);
+            qc.invalidateQueries({ queryKey: ["my-orders", user.id] });
+            qc.invalidateQueries({ queryKey: carsQuery.queryKey });
+          } catch (err) {
+            setError(err instanceof Error ? err.message : "Payment verification failed.");
+          } finally {
+            setBusy(false);
+          }
+        },
+      });
+
+      rzp.on("payment.failed", (evt) => {
+        setError(evt.error?.description || "Payment failed. Please try again.");
+        setBusy(false);
+      });
+
+      rzp.open();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not start payment.");
+      setBusy(false);
+    }
   }
 
   return (
@@ -57,8 +132,8 @@ function CartPage() {
         <h1 className="mt-1 font-display text-4xl sm:text-5xl">Shopping cart</h1>
         {placed ? (
           <section className="mt-8 rounded-3xl border border-primary bg-card p-6 text-center sm:p-10">
-            <h2 className="font-display text-3xl">Order saved ✓</h2>
-            <p className="mx-auto mt-3 max-w-md text-sm leading-6 text-muted-foreground">Your order is recorded with online payment pending. No money has been taken. You can track it in your account.</p>
+            <h2 className="font-display text-3xl">Order confirmed ✓</h2>
+            <p className="mx-auto mt-3 max-w-md text-sm leading-6 text-muted-foreground">Your payment is verified and your order is confirmed. You can track it in your account.</p>
             <Link to="/account" search={{}} className="mt-6 inline-block rounded-full bg-primary px-6 py-3 text-sm font-semibold text-primary-foreground">View my order</Link>
           </section>
         ) : cart.lines.length === 0 ? (
@@ -86,9 +161,9 @@ function CartPage() {
               <h2 className="font-display text-2xl">Order summary</h2>
               <div className="mt-4 flex justify-between text-sm"><span className="text-muted-foreground">{cart.count} item{cart.count === 1 ? "" : "s"}</span><span>{formatINR(cart.total)}</span></div>
               <div className="mt-3 flex justify-between border-t border-border pt-3 text-lg font-semibold"><span>Total</span><span>{formatINR(cart.total)}</span></div>
-              <p className="mt-4 rounded-xl bg-secondary p-3 text-xs leading-5 text-muted-foreground">Online payment only. Your order will be saved as <strong className="text-foreground">Payment pending</strong>; no money is taken now.</p>
+              <p className="mt-4 rounded-xl bg-secondary p-3 text-xs leading-5 text-muted-foreground">Secure online payment via <strong className="text-foreground">Razorpay</strong> (UPI, Cards, NetBanking &amp; Wallets).</p>
               {error && <p role="alert" className="mt-3 text-sm text-destructive">{error}</p>}
-              <button onClick={checkout} disabled={busy || session.isLoading} className="mt-5 w-full rounded-full bg-primary px-5 py-3 text-sm font-semibold text-primary-foreground disabled:opacity-60">{busy ? "Placing order…" : user ? "Place order — payment pending" : "Sign in to place order"}</button>
+              <button onClick={checkout} disabled={busy || session.isLoading} className="mt-5 w-full rounded-full bg-primary px-5 py-3 text-sm font-semibold text-primary-foreground disabled:opacity-60">{busy ? "Processing…" : user ? "Pay & place order" : "Sign in to place order"}</button>
               <p className="mt-3 text-center text-xs text-muted-foreground">Delivery details are required before checkout.</p>
             </aside>
           </div>

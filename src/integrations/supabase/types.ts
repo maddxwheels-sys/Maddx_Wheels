@@ -279,6 +279,14 @@ export type Database = {
         Returns: boolean
       }
       place_order: { Args: { items: Json }; Returns: string }
+      place_paid_order: {
+        Args: {
+          items: Json
+          p_razorpay_order_id: string
+          p_razorpay_payment_id: string
+        }
+        Returns: string
+      }
     }
     Enums: {
       app_role: "admin" | "user"
