@@ -1,14 +1,15 @@
-# Security / Lovable TODO — database & dashboard work
+# Security TODO — database & dashboard work
 
-> These items must be done by Lovable (editor / dashboard / migrations). Per `AGENTS.md`,
-> do not hand-edit `supabase/migrations/` or `drizzle/` from outside Lovable, and do not
-> rewrite published git history. This file is a ready-to-paste request list only.
+> These items must be applied via the database/dashboard (Supabase migrations and
+> settings), not by editing app code. Do not hand-edit `supabase/migrations/` or
+> `drizzle/` casually, and do not rewrite published git history. This file is a
+> ready-to-paste request list only.
 
-## Copy-paste prompt for Lovable chat
+## Copy-paste prompt
 
 ```text
-Please apply the following security hardening in the Lovable editor / Supabase dashboard
-(Cloud tables + migrations + generated types), then regenerate setup/types and confirm
+Please apply the following security hardening in the Supabase dashboard
+(tables + migrations + generated types), then regenerate setup/types and confirm
 each item. Do not ask me to hand-edit supabase/migrations/ or drizzle/.
 
 1. REVOKE EXECUTE on place_paid_order + place_order FROM authenticated (service_role only).
@@ -35,7 +36,7 @@ each item. Do not ask me to hand-edit supabase/migrations/ or drizzle/.
    created_at) + CHECK constraints mirroring profileSchema (phone digits,
    6-digit PIN).
 8. Rotate the Razorpay secret (it was committed in .env git history) if not already
-   done; move secrets to the Lovable secrets store.
+   done; move secrets to the platform secrets store (Cloudflare / Supabase).
 9. Once 1–2 are done, update the AGENTS.md checkout line (place_order ->
    place_paid_order model).
 
@@ -81,12 +82,12 @@ Please report back: what changed, migration names, and the current admin rows.
 - [ ] **h. Secret rotation** — Rotate the Razorpay key secret if not already done: it
       was committed in `.env` git history, so treat the old secret as compromised even
       after `.env` is untracked. Move all secrets (Razorpay secret, service-role key,
-      `DATABASE_URL`) into the Lovable secrets store; never commit real values.
+      `DATABASE_URL`) into the platform secrets store; never commit real values.
 - [ ] **i. AGENTS.md sync** — Once a + b are done, update the `AGENTS.md` shop/checkout
       line from the `place_order` description to the `place_paid_order` model
       (pending checkout binding, service_role-only RPC, sold-out handling).
 
-## Notes (client-side changes already made outside Lovable)
+## Notes (client-side changes already made)
 
 - `src/lib/shop.ts` `uploadMedia` now allowlists folders (`cars` / `categories` /
   `video`), extensions and MIME types per kind, derives the canonical `contentType`
