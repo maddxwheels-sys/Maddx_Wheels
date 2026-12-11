@@ -1,10 +1,17 @@
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
 
 export function GoogleSignInButton({ next }: { next?: "cart" | undefined }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const busyRef = useRef(false);
+  const timeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (timeoutRef.current) clearTimeout(timeoutRef.current);
+    };
+  }, []);
 
   async function signIn() {
     if (busyRef.current) return;
@@ -22,7 +29,8 @@ export function GoogleSignInButton({ next }: { next?: "cart" | undefined }) {
         },
       });
       if (oauthError) {
-        setError(oauthError.message || "Google sign-in could not be started. Please try again.");
+        console.error("Google sign-in could not be started:", oauthError);
+        setError("Google sign-in could not be started. Please try again.");
         return;
       }
       if (!data?.url) {
@@ -31,9 +39,15 @@ export function GoogleSignInButton({ next }: { next?: "cart" | undefined }) {
       }
       redirecting = true;
       // If navigation never happens (blocked redirect / back-cache restore), re-enable.
-      setTimeout(() => { busyRef.current = false; setBusy(false); }, 5000);
+      if (timeoutRef.current) clearTimeout(timeoutRef.current);
+      timeoutRef.current = setTimeout(() => {
+        timeoutRef.current = null;
+        busyRef.current = false;
+        setBusy(false);
+      }, 5000);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Google sign-in could not be started. Please try again.");
+      console.error("Google sign-in could not be started:", err);
+      setError("Google sign-in could not be started. Please try again.");
     } finally {
       if (!redirecting) {
         busyRef.current = false;

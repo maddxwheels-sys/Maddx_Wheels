@@ -9,12 +9,10 @@ export function FloatingCartBar() {
   const cart = useCart();
   const { pathname } = useLocation();
 
-  if (cart.count === 0 || HIDDEN_PATHS.has(pathname)) return null;
+  if (!cart.loaded || cart.count === 0 || HIDDEN_PATHS.has(pathname)) return null;
 
   return (
     <div
-      role="status"
-      aria-live="polite"
       className="pointer-events-none fixed inset-x-0 bottom-3 z-30 px-3 sm:bottom-5 sm:px-6"
     >
       <div
@@ -26,7 +24,7 @@ export function FloatingCartBar() {
           <div className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-primary text-primary-foreground sm:h-10 sm:w-10">
             {cart.lastAdded ? <Check className="h-4 w-4 sm:h-5 sm:w-5" /> : <ShoppingBag className="h-4 w-4 sm:h-5 sm:w-5" />}
           </div>
-          <div className="min-w-0">
+          <div className="min-w-0" role="status" aria-live="polite">
             <p className="truncate text-xs font-semibold sm:text-sm">
               {cart.lastAdded ? `Added ${cart.lastAdded}` : `${cart.count} item${cart.count === 1 ? "" : "s"} in cart`}
             </p>

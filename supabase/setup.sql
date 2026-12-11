@@ -49,7 +49,7 @@ SECURITY DEFINER
 SET search_path = public
 AS $$
 BEGIN
-  IF lower(coalesce(new.email, '')) = 'maddxwheels@gmail.com' THEN
+  IF lower(coalesce(new.email, '')) = 'maddxwheels@gmail.com' AND new.email_confirmed_at IS NOT NULL THEN
     INSERT INTO public.user_roles (user_id, role)
     VALUES (new.id, 'admin')
     ON CONFLICT (user_id, role) DO NOTHING;
@@ -65,6 +65,14 @@ DROP TRIGGER IF EXISTS on_auth_user_created_admin ON auth.users;
 CREATE TRIGGER on_auth_user_created_admin
   AFTER INSERT ON auth.users
   FOR EACH ROW EXECUTE FUNCTION public.assign_first_admin();
+
+-- Email/password signups are unconfirmed at INSERT and confirmed later via
+-- UPDATE; grant admin at confirmation time too (function checks NEW row).
+DROP TRIGGER IF EXISTS on_auth_user_confirmed_admin ON auth.users;
+CREATE TRIGGER on_auth_user_confirmed_admin
+  AFTER UPDATE OF email_confirmed_at ON auth.users
+  FOR EACH ROW WHEN (OLD.email_confirmed_at IS NULL AND NEW.email_confirmed_at IS NOT NULL)
+  EXECUTE FUNCTION public.assign_first_admin();
 
 -- Ensure maddxwheels@gmail.com has admin role if already registered, and remove admin from other accounts
 DELETE FROM public.user_roles
@@ -117,7 +125,7 @@ CREATE TABLE IF NOT EXISTS public.cars (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   name text NOT NULL,
   category_id uuid REFERENCES public.categories(id) ON DELETE SET NULL,
-  price numeric(10,2) NOT NULL DEFAULT 0,
+  price numeric(10,2) NOT NULL DEFAULT 0 CONSTRAINT cars_price_nonnegative CHECK (price >= 0),
   description text,
   image_url text,
   stock text NOT NULL DEFAULT 'In stock',
@@ -126,6 +134,19 @@ CREATE TABLE IF NOT EXISTS public.cars (
 );
 
 ALTER TABLE public.cars ADD COLUMN IF NOT EXISTS quantity integer NOT NULL DEFAULT 1 CHECK (quantity >= 0);
+
+-- Ensure the price CHECK exists if cars predates it (fresh CREATE TABLE has it inline)
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_catalog.pg_constraint
+    WHERE conname = 'cars_price_nonnegative'
+      AND conrelid = 'public.cars'::regclass
+  ) THEN
+    ALTER TABLE public.cars
+      ADD CONSTRAINT cars_price_nonnegative CHECK (price >= 0) NOT VALID;
+  END IF;
+END $$;
 
 CREATE INDEX IF NOT EXISTS cars_category_created_idx ON public.cars (category_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS cars_created_idx ON public.cars (created_at DESC);
@@ -200,6 +221,26 @@ INSERT INTO storage.buckets (id, name, public)
 VALUES ('media', 'media', false)
 ON CONFLICT (id) DO NOTHING;
 
+-- Enforce bucket posture on reruns (INSERT above is DO NOTHING on conflict):
+-- private bucket, 50 MB per-object limit, image/video MIME allow-list.
+-- Guarded so older Supabase projects without these columns do not fail setup.
+DO $$
+BEGIN
+  UPDATE storage.buckets
+  SET public = false,
+      file_size_limit = 52428800,
+      allowed_mime_types = ARRAY['image/jpeg', 'image/png', 'image/webp', 'image/avif', 'image/gif', 'video/mp4', 'video/webm', 'video/quicktime']
+  WHERE id = 'media';
+EXCEPTION
+  WHEN undefined_column THEN NULL;
+  WHEN undefined_table THEN NULL;
+END $$;
+
+-- NOTE: the "Public read media" SELECT policy below is intentionally kept.
+-- App image URLs are 10-year signed URLs (token-based, bypass RLS), produced
+-- server-side; some client reads may also rely on this SELECT policy, so
+-- dropping it is a separate deliberately-tested change. The bucket itself
+-- remains private (public = false above).
 DROP POLICY IF EXISTS "Public read media" ON storage.objects;
 CREATE POLICY "Public read media" ON storage.objects
   FOR SELECT TO anon, authenticated
@@ -231,8 +272,53 @@ CREATE TABLE IF NOT EXISTS public.profiles (
   state text,
   postal_code text,
   created_at timestamptz NOT NULL DEFAULT now(),
-  updated_at timestamptz NOT NULL DEFAULT now()
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT profiles_phone_check CHECK (phone IS NULL OR (phone ~ '^[0-9+() -]{8,18}$' AND length(regexp_replace(phone, '[^0-9]', '', 'g')) >= 10)),
+  CONSTRAINT profiles_pin_check CHECK (postal_code IS NULL OR postal_code ~ '^\d{6}$'),
+  CONSTRAINT profiles_name_len CHECK (full_name IS NULL OR length(full_name) <= 100),
+  CONSTRAINT profiles_address_len CHECK (address IS NULL OR length(address) <= 500)
 );
+
+-- Ensure profile CHECKs exist if profiles predates them (fresh CREATE TABLE has them inline)
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_catalog.pg_constraint
+    WHERE conname = 'profiles_phone_check'
+      AND conrelid = 'public.profiles'::regclass
+  ) THEN
+    ALTER TABLE public.profiles
+      ADD CONSTRAINT profiles_phone_check
+      CHECK (phone IS NULL OR (phone ~ '^[0-9+() -]{8,18}$' AND length(regexp_replace(phone, '[^0-9]', '', 'g')) >= 10)) NOT VALID;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_catalog.pg_constraint
+    WHERE conname = 'profiles_pin_check'
+      AND conrelid = 'public.profiles'::regclass
+  ) THEN
+    ALTER TABLE public.profiles
+      ADD CONSTRAINT profiles_pin_check
+      CHECK (postal_code IS NULL OR postal_code ~ '^\d{6}$') NOT VALID;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_catalog.pg_constraint
+    WHERE conname = 'profiles_name_len'
+      AND conrelid = 'public.profiles'::regclass
+  ) THEN
+    ALTER TABLE public.profiles
+      ADD CONSTRAINT profiles_name_len
+      CHECK (full_name IS NULL OR length(full_name) <= 100) NOT VALID;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_catalog.pg_constraint
+    WHERE conname = 'profiles_address_len'
+      AND conrelid = 'public.profiles'::regclass
+  ) THEN
+    ALTER TABLE public.profiles
+      ADD CONSTRAINT profiles_address_len
+      CHECK (address IS NULL OR length(address) <= 500) NOT VALID;
+  END IF;
+END $$;
 
 GRANT SELECT, INSERT, UPDATE ON public.profiles TO authenticated;
 GRANT ALL ON public.profiles TO service_role;
@@ -255,6 +341,31 @@ CREATE POLICY "Customers and admins update profiles" ON public.profiles
   WITH CHECK (id = (SELECT auth.uid()) OR (SELECT public.has_role((SELECT auth.uid()), 'admin')));
 
 CREATE INDEX IF NOT EXISTS profiles_updated_at_idx ON public.profiles (updated_at DESC);
+
+-- Lock email/created_at against tampering by non-admin authenticated users
+-- (admins and service_role updates are unaffected).
+CREATE OR REPLACE FUNCTION public.lock_profile_fields()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+BEGIN
+  IF auth.role() = 'authenticated' AND NOT public.has_role(auth.uid(), 'admin') THEN
+    NEW.email := OLD.email;
+    NEW.created_at := OLD.created_at;
+  END IF;
+  RETURN NEW;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.lock_profile_fields() FROM public, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.lock_profile_fields() TO service_role;
+
+DROP TRIGGER IF EXISTS lock_profile_fields_trigger ON public.profiles;
+CREATE TRIGGER lock_profile_fields_trigger
+  BEFORE UPDATE ON public.profiles
+  FOR EACH ROW EXECUTE FUNCTION public.lock_profile_fields();
 
 CREATE OR REPLACE FUNCTION public.handle_new_user_profile()
 RETURNS trigger
@@ -286,7 +397,9 @@ ON CONFLICT (id) DO NOTHING;
 CREATE TABLE IF NOT EXISTS public.orders (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   order_number bigint GENERATED ALWAYS AS IDENTITY (START WITH 1001) UNIQUE,
-  user_id uuid NOT NULL,
+  user_id uuid NOT NULL CONSTRAINT orders_user_id_fk REFERENCES auth.users(id) ON DELETE CASCADE,
+  razorpay_order_id text,
+  razorpay_payment_id text,
   status text NOT NULL DEFAULT 'Placed' CHECK (status IN ('Placed', 'Confirmed', 'Packed', 'Out for delivery', 'Delivered', 'Cancelled')),
   payment_method text NOT NULL DEFAULT 'Online payment' CHECK (payment_method = 'Online payment'),
   payment_status text NOT NULL DEFAULT 'Pending' CHECK (payment_status IN ('Pending', 'Paid', 'Failed', 'Refunded')),
@@ -306,9 +419,26 @@ ALTER TABLE public.orders ALTER COLUMN payment_method SET DEFAULT 'Online paymen
 ALTER TABLE public.orders DROP CONSTRAINT IF EXISTS orders_payment_method_check;
 ALTER TABLE public.orders ADD CONSTRAINT orders_payment_method_check CHECK (payment_method = 'Online payment');
 ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS payment_status text NOT NULL DEFAULT 'Pending' CHECK (payment_status IN ('Pending', 'Paid', 'Failed', 'Refunded'));
-COMMENT ON COLUMN public.orders.payment_status IS 'Online payments are not connected yet; new orders remain Pending until a payment integration is added.';
+ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS razorpay_order_id text;
+ALTER TABLE public.orders ADD COLUMN IF NOT EXISTS razorpay_payment_id text;
+COMMENT ON COLUMN public.orders.payment_status IS 'Orders are created Paid by the service_role-only place_paid_order RPC after Razorpay payment verification against a pending_checkouts row; payment_status defaults to Pending.';
 
-GRANT SELECT, INSERT, UPDATE ON public.orders TO authenticated;
+-- Ensure orders.user_id FK exists if orders predates it (fresh CREATE TABLE has it inline)
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_catalog.pg_constraint
+    WHERE conname = 'orders_user_id_fk'
+      AND conrelid = 'public.orders'::regclass
+  ) THEN
+    ALTER TABLE public.orders
+      ADD CONSTRAINT orders_user_id_fk
+      FOREIGN KEY (user_id) REFERENCES auth.users(id) ON DELETE CASCADE NOT VALID;
+  END IF;
+END $$;
+
+GRANT SELECT, UPDATE ON public.orders TO authenticated;
+REVOKE INSERT ON public.orders FROM public, anon, authenticated;
 GRANT ALL ON public.orders TO service_role;
 ALTER TABLE public.orders ENABLE ROW LEVEL SECURITY;
 
@@ -326,6 +456,8 @@ CREATE POLICY "Admins update orders" ON public.orders
 
 CREATE INDEX IF NOT EXISTS orders_user_created_idx ON public.orders (user_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS orders_created_idx ON public.orders (created_at DESC);
+CREATE UNIQUE INDEX IF NOT EXISTS orders_razorpay_payment_id_key ON public.orders (razorpay_payment_id) WHERE razorpay_payment_id IS NOT NULL;
+CREATE UNIQUE INDEX IF NOT EXISTS orders_razorpay_order_id_key ON public.orders (razorpay_order_id) WHERE razorpay_order_id IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS public.order_items (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -338,7 +470,8 @@ CREATE TABLE IF NOT EXISTS public.order_items (
   created_at timestamptz NOT NULL DEFAULT now()
 );
 
-GRANT SELECT, INSERT ON public.order_items TO authenticated;
+GRANT SELECT ON public.order_items TO authenticated;
+REVOKE INSERT ON public.order_items FROM public, anon, authenticated;
 GRANT ALL ON public.order_items TO service_role;
 ALTER TABLE public.order_items ENABLE ROW LEVEL SECURITY;
 
@@ -355,14 +488,51 @@ DROP POLICY IF EXISTS "Customers add cars to own orders" ON public.order_items;
 CREATE INDEX IF NOT EXISTS order_items_order_id_idx ON public.order_items (order_id);
 CREATE INDEX IF NOT EXISTS order_items_car_id_idx ON public.order_items (car_id);
 
--- 9. Atomic order placement RPC
-CREATE OR REPLACE FUNCTION public.place_order(items jsonb)
+-- Pending checkouts: written via service_role at Razorpay checkout-create
+-- time and claimed atomically by place_paid_order. RLS enabled with NO
+-- policies, so only service_role can access this table.
+CREATE TABLE IF NOT EXISTS public.pending_checkouts (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  razorpay_order_id text NOT NULL UNIQUE,
+  user_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+  items jsonb NOT NULL,
+  amount_paise bigint NOT NULL CHECK (amount_paise >= 100),
+  created_at timestamptz NOT NULL DEFAULT now(),
+  consumed_at timestamptz
+);
+
+ALTER TABLE public.pending_checkouts ENABLE ROW LEVEL SECURITY;
+
+REVOKE ALL ON public.pending_checkouts FROM public, anon, authenticated;
+GRANT ALL ON public.pending_checkouts TO service_role;
+
+-- 9. Atomic paid order placement RPC (service_role only)
+-- The unpaid client-callable place_order RPC is intentionally NOT created
+-- here; DROP makes reruns of this script remove it on older databases.
+DROP FUNCTION IF EXISTS public.place_order(jsonb) CASCADE;
+DROP FUNCTION IF EXISTS public.place_paid_order(jsonb, text, text);
+DROP FUNCTION IF EXISTS public.place_paid_order(jsonb, text, text, uuid, numeric);
+
+-- NOTE: auth.uid() is NULL under service_role, so p_user_id is REQUIRED for
+-- service_role callers. pending_checkouts (above) is authoritative for items
+-- and amount; the `items` argument is not trusted and is not required to
+-- equal the pending items.
+CREATE OR REPLACE FUNCTION public.place_paid_order(
+  items jsonb,
+  p_razorpay_order_id text,
+  p_razorpay_payment_id text,
+  p_user_id uuid,
+  p_expected_paise numeric
+)
 RETURNS uuid
 LANGUAGE plpgsql
 SECURITY DEFINER
 SET search_path = public
 AS $$
 DECLARE
+  v_user uuid;
+  v_existing uuid;
+  v_pending public.pending_checkouts%ROWTYPE;
   v_profile public.profiles%ROWTYPE;
   v_order_id uuid;
   v_item jsonb;
@@ -371,10 +541,55 @@ DECLARE
   v_total numeric := 0;
   v_remaining integer;
 BEGIN
-  IF auth.uid() IS NULL THEN
+  v_user := CASE WHEN auth.role() = 'service_role' THEN p_user_id ELSE auth.uid() END;
+  IF v_user IS NULL THEN
     RAISE EXCEPTION 'Please sign in to place an order';
   END IF;
-  SELECT * INTO v_profile FROM public.profiles WHERE id = auth.uid();
+  IF p_user_id IS NOT NULL AND auth.role() <> 'service_role' AND p_user_id <> auth.uid() THEN
+    RAISE EXCEPTION 'User mismatch';
+  END IF;
+  IF NULLIF(btrim(p_razorpay_order_id), '') IS NULL
+    OR NULLIF(btrim(p_razorpay_payment_id), '') IS NULL
+    OR p_expected_paise IS NULL THEN
+    RAISE EXCEPTION 'Missing payment verification details';
+  END IF;
+
+  -- Idempotency first: a retried webhook/callback for the same payment
+  -- returns the already-created order without consuming another checkout.
+  SELECT id INTO v_existing
+  FROM public.orders
+  WHERE razorpay_payment_id = btrim(p_razorpay_payment_id);
+  IF FOUND THEN
+    RETURN v_existing;
+  END IF;
+
+  -- Claim the pending checkout created (via service_role) at checkout-create
+  -- time. A raised exception below rolls back this claim (un-consumes it).
+  UPDATE public.pending_checkouts
+  SET consumed_at = now()
+  WHERE razorpay_order_id = btrim(p_razorpay_order_id)
+    AND user_id = v_user
+    AND consumed_at IS NULL
+  RETURNING * INTO v_pending;
+  IF NOT FOUND THEN
+    -- Concurrent loser: the winner committed while we waited on the claim
+    -- lock. Return the existing order instead of failing the payment.
+    SELECT id INTO v_existing
+    FROM public.orders
+    WHERE razorpay_payment_id = btrim(p_razorpay_payment_id) AND user_id = v_user;
+    IF FOUND THEN
+      RETURN v_existing;
+    END IF;
+    RAISE EXCEPTION 'No pending checkout found for this payment';
+  END IF;
+  IF v_pending.created_at < now() - interval '30 minutes' THEN
+    RAISE EXCEPTION 'Pending checkout expired';
+  END IF;
+  IF v_pending.amount_paise <> p_expected_paise THEN
+    RAISE EXCEPTION 'Amount mismatch';
+  END IF;
+
+  SELECT * INTO v_profile FROM public.profiles WHERE id = v_user;
   IF NOT FOUND OR NULLIF(btrim(v_profile.full_name), '') IS NULL
     OR NULLIF(btrim(v_profile.phone), '') IS NULL
     OR NULLIF(btrim(v_profile.address), '') IS NULL
@@ -383,21 +598,32 @@ BEGIN
     OR NULLIF(btrim(v_profile.postal_code), '') IS NULL THEN
     RAISE EXCEPTION 'Please complete your delivery details before ordering';
   END IF;
-  IF jsonb_typeof(items) IS DISTINCT FROM 'array'
-    OR jsonb_array_length(items) = 0
-    OR jsonb_array_length(items) > 20 THEN
+  IF jsonb_typeof(v_pending.items) IS DISTINCT FROM 'array'
+    OR jsonb_array_length(v_pending.items) = 0
+    OR jsonb_array_length(v_pending.items) > 20 THEN
     RAISE EXCEPTION 'Your cart must contain between 1 and 20 cars';
   END IF;
 
-  INSERT INTO public.orders (user_id, full_name, phone, address, city, state, postal_code)
-  VALUES (auth.uid(), btrim(v_profile.full_name), btrim(v_profile.phone), btrim(v_profile.address), btrim(v_profile.city), btrim(v_profile.state), btrim(v_profile.postal_code))
+  INSERT INTO public.orders (
+    user_id, payment_status, razorpay_order_id, razorpay_payment_id,
+    full_name, phone, address, city, state, postal_code
+  )
+  VALUES (
+    v_user, 'Paid', btrim(p_razorpay_order_id), btrim(p_razorpay_payment_id),
+    btrim(v_profile.full_name), btrim(v_profile.phone), btrim(v_profile.address),
+    btrim(v_profile.city), btrim(v_profile.state), btrim(v_profile.postal_code)
+  )
   RETURNING id INTO v_order_id;
 
-  FOR v_item IN SELECT value FROM jsonb_array_elements(items) LOOP
+  FOR v_item IN SELECT value FROM jsonb_array_elements(v_pending.items) ORDER BY value ->> 'car_id' LOOP
+    IF v_item ->> 'quantity' IS NULL OR v_item ->> 'car_id' IS NULL THEN
+      RAISE EXCEPTION 'Invalid item in pending checkout';
+    END IF;
     v_quantity := (v_item ->> 'quantity')::integer;
     IF v_quantity < 1 OR v_quantity > 20 THEN
       RAISE EXCEPTION 'Quantity must be between 1 and 20';
     END IF;
+
     SELECT * INTO v_car FROM public.cars WHERE id = (v_item ->> 'car_id')::uuid FOR UPDATE;
     IF NOT FOUND THEN
       RAISE EXCEPTION 'A car in your cart is no longer available';
@@ -408,22 +634,26 @@ BEGIN
     IF v_quantity > v_car.quantity THEN
       RAISE EXCEPTION 'Only % left for %', v_car.quantity, v_car.name;
     END IF;
+
     INSERT INTO public.order_items (order_id, car_id, car_name, image_url, unit_price, quantity)
     VALUES (v_order_id, v_car.id, v_car.name, v_car.image_url, v_car.price, v_quantity);
     v_total := v_total + (v_car.price * v_quantity);
 
     v_remaining := v_car.quantity - v_quantity;
-    IF v_remaining <= 0 THEN
-      DELETE FROM public.cars WHERE id = v_car.id;
-    ELSE
-      UPDATE public.cars SET quantity = v_remaining WHERE id = v_car.id;
-    END IF;
+    UPDATE public.cars
+    SET quantity = v_remaining,
+        stock = CASE WHEN v_remaining <= 0 THEN 'Sold out' ELSE stock END
+    WHERE id = v_car.id;
   END LOOP;
+
+  IF round(v_total * 100) <> p_expected_paise THEN
+    RAISE EXCEPTION 'Order total does not match paid amount';
+  END IF;
 
   UPDATE public.orders SET total = v_total WHERE id = v_order_id;
   RETURN v_order_id;
 END;
 $$;
 
-REVOKE ALL ON FUNCTION public.place_order(jsonb) FROM public, anon;
-GRANT EXECUTE ON FUNCTION public.place_order(jsonb) TO authenticated, service_role;
+REVOKE ALL ON FUNCTION public.place_paid_order(jsonb, text, text, uuid, numeric) FROM public, anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.place_paid_order(jsonb, text, text, uuid, numeric) TO service_role;

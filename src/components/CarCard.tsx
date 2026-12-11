@@ -4,8 +4,17 @@ import { useCart } from "@/components/CartProvider";
 import { formatINR } from "@/lib/format";
 import type { Car } from "@/lib/shop";
 
+function isHttpsUrl(value: string): boolean {
+  try {
+    return new URL(value).protocol === "https:";
+  } catch {
+    return false;
+  }
+}
+
 export function CarCard({ car, category }: { car: Car; category?: string | undefined }) {
-  const sold = car.stock === "Sold out" || car.quantity <= 0;
+  const sold = car.stock === "Sold out" || !(car.quantity > 0);
+  const imageUrl = car.image_url && isHttpsUrl(car.image_url) ? car.image_url : null;
   const cart = useCart();
   const cartLine = cart.lines.find((line) => line.car_id === car.id);
   const inCart = !!cartLine;
@@ -30,11 +39,12 @@ export function CarCard({ car, category }: { car: Car; category?: string | undef
   return (
     <article className="group flex flex-col overflow-hidden rounded-2xl border border-border bg-card transition hover:-translate-y-1 hover:border-primary">
       <div className="relative aspect-square overflow-hidden bg-secondary">
-        {car.image_url && showImg ? (
+        {imageUrl && showImg ? (
           <img
-            src={car.image_url}
+            src={imageUrl}
             alt={car.name}
             loading="lazy"
+            referrerPolicy="no-referrer"
             onError={() => setShowImg(false)}
             className="h-full w-full object-cover transition duration-500 group-hover:scale-105"
           />

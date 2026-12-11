@@ -81,7 +81,7 @@ function Index() {
               to="/"
               search={{ cat: c.id }}
               hash="cars"
-              className={`group relative aspect-[16/10] overflow-hidden rounded-2xl border bg-card ${cat === c.id ? "border-primary" : "border-border"}`}
+              className={`group relative aspect-[16/10] overflow-hidden rounded-2xl border bg-card ${effectiveCat === c.id ? "border-primary" : "border-border"}`}
             >
               {c.image_url && <img src={c.image_url} alt="" loading="lazy" className="absolute inset-0 h-full w-full object-cover transition duration-500 group-hover:scale-105" />}
               <div className="absolute inset-0 bg-background/55 transition group-hover:bg-background/40" />
@@ -102,9 +102,9 @@ function Index() {
           </div>
         </div>
         <div className="mt-5 flex gap-2 overflow-x-auto pb-2">
-          <Link to="/" search={{}} hash="cars" className={`shrink-0 rounded-full border px-4 py-1.5 text-sm ${!cat ? "border-primary bg-primary text-primary-foreground" : "border-border"}`}>All</Link>
+          <Link to="/" search={{}} hash="cars" className={`shrink-0 rounded-full border px-4 py-1.5 text-sm ${!effectiveCat ? "border-primary bg-primary text-primary-foreground" : "border-border"}`}>All</Link>
           {(cats.data ?? []).map((c) => (
-            <Link key={c.id} to="/" search={{ cat: c.id }} hash="cars" className={`shrink-0 rounded-full border px-4 py-1.5 text-sm ${cat === c.id ? "border-primary bg-primary text-primary-foreground" : "border-border"}`}>{c.name}</Link>
+            <Link key={c.id} to="/" search={{ cat: c.id }} hash="cars" className={`shrink-0 rounded-full border px-4 py-1.5 text-sm ${effectiveCat === c.id ? "border-primary bg-primary text-primary-foreground" : "border-border"}`}>{c.name}</Link>
           ))}
         </div>
         {cars.isError ? (

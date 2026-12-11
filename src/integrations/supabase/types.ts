@@ -145,6 +145,8 @@ export type Database = {
           payment_status: string
           phone: string
           postal_code: string
+          razorpay_order_id: string | null
+          razorpay_payment_id: string | null
           state: string
           status: string
           total: number
@@ -163,6 +165,8 @@ export type Database = {
           payment_status?: string
           phone: string
           postal_code: string
+          razorpay_order_id?: string | null
+          razorpay_payment_id?: string | null
           state: string
           status?: string
           total?: number
@@ -180,10 +184,43 @@ export type Database = {
           payment_status?: string
           phone?: string
           postal_code?: string
+          razorpay_order_id?: string | null
+          razorpay_payment_id?: string | null
           state?: string
           status?: string
           total?: number
           updated_at?: string
+          user_id?: string
+        }
+        Relationships: []
+      }
+      pending_checkouts: {
+        Row: {
+          amount_paise: number
+          consumed_at: string | null
+          created_at: string
+          id: string
+          items: Json
+          razorpay_order_id: string
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          amount_paise: number
+          consumed_at?: string | null
+          created_at?: string
+          id?: string
+          items: Json
+          razorpay_order_id: string
+          user_id: string
+        }
+        Update: {
+          amount_paise?: number
+          consumed_at?: string | null
+          created_at?: string
+          id?: string
+          items?: Json
+          razorpay_order_id?: string
           user_id?: string
         }
         Relationships: []
@@ -278,12 +315,13 @@ export type Database = {
         }
         Returns: boolean
       }
-      place_order: { Args: { items: Json }; Returns: string }
       place_paid_order: {
         Args: {
           items: Json
           p_razorpay_order_id: string
           p_razorpay_payment_id: string
+          p_user_id: string
+          p_expected_paise: number
         }
         Returns: string
       }

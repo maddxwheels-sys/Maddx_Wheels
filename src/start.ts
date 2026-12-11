@@ -6,8 +6,9 @@ import { attachSupabaseAuth } from "@/integrations/supabase/auth-attacher";
 function applySecurityHeaders(headers: Headers) {
   headers.set(
     "Content-Security-Policy",
-    "default-src 'self'; script-src 'self' 'unsafe-inline' https://*.razorpay.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob: https:; media-src 'self' blob: https:; connect-src 'self' https://*.supabase.co https://*.razorpay.com https://fonts.googleapis.com https://fonts.gstatic.com; frame-src https://*.razorpay.com; object-src 'none'; base-uri 'self'; frame-ancestors 'self'; form-action 'self'",
+    "default-src 'self'; script-src 'self' 'unsafe-inline' https://*.razorpay.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob: https://*.supabase.co; media-src 'self' blob: https://*.supabase.co; connect-src 'self' https://*.supabase.co https://*.razorpay.com https://fonts.googleapis.com https://fonts.gstatic.com; frame-src https://*.razorpay.com; object-src 'none'; base-uri 'self'; frame-ancestors 'self'; form-action 'self'",
   );
+  headers.set("Permissions-Policy", "camera=(), microphone=(), geolocation=()");
   headers.set("X-Content-Type-Options", "nosniff");
   headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
   headers.set("X-Frame-Options", "SAMEORIGIN");
@@ -33,9 +34,11 @@ const errorMiddleware = createMiddleware().server(async ({ next }) => {
       throw error;
     }
     console.error(error);
+    const headers = new Headers({ "content-type": "text/html; charset=utf-8" });
+    applySecurityHeaders(headers);
     return new Response(renderErrorPage(), {
       status: 500,
-      headers: { "content-type": "text/html; charset=utf-8" },
+      headers,
     });
   }
 });

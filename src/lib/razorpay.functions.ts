@@ -28,6 +28,7 @@ const verifyPaymentSchema = z.object({
 type CartItem = { car_id: string; quantity: number };
 
 // Merge duplicate car_id entries so stock/total checks see the real quantity.
+// Sorted by car_id for a stable lock order (avoids DB deadlocks).
 function aggregateItems(items: CartItem[]): CartItem[] {
   const merged = new Map<string, number>();
   for (const item of items) {
@@ -39,7 +40,7 @@ function aggregateItems(items: CartItem[]): CartItem[] {
       throw new Error("Invalid quantity for an item in your cart.");
     }
   }
-  return result;
+  return result.sort((a, b) => (a.car_id < b.car_id ? -1 : a.car_id > b.car_id ? 1 : 0));
 }
 
 // Recompute the expected total (in paise) from current DB car rows.
@@ -102,7 +103,35 @@ export const createCheckoutOrder = createServerFn({ method: "POST" })
     }
 
     const { createRazorpayOrder } = await import("./razorpay.server");
-    const order = await createRazorpayOrder(amountPaise, `maddx_${crypto.randomUUID().replaceAll("-", "").slice(0, 32)}`);
+    let order: Awaited<ReturnType<typeof createRazorpayOrder>>;
+    try {
+      order = await createRazorpayOrder(
+        amountPaise,
+        `maddx_${crypto.randomUUID().replaceAll("-", "").slice(0, 32)}`,
+      );
+    } catch (error) {
+      console.error("Failed to create Razorpay order:", error);
+      throw new Error("Payment provider error");
+    }
+
+    // The order is only usable once its pending row (authoritative items/amount) exists.
+    try {
+      const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+      const { error: pendingError } = await supabaseAdmin.from("pending_checkouts").insert({
+        razorpay_order_id: order.orderId,
+        user_id: context.userId,
+        items,
+        amount_paise: amountPaise,
+      });
+      if (pendingError) {
+        console.error("Failed to store pending checkout:", pendingError);
+        throw new Error("Payment provider error");
+      }
+    } catch (error) {
+      if (error instanceof Error && error.message === "Payment provider error") throw error;
+      console.error("Failed to store pending checkout:", error);
+      throw new Error("Payment provider error");
+    }
 
     return {
       ok: true as const,
@@ -121,33 +150,113 @@ export const verifyCheckoutPayment = createServerFn({ method: "POST" })
   .handler(async ({ data, context }) => {
     const items = aggregateItems(data.items);
 
-    const { verifyRazorpaySignature, fetchRazorpayPayment, captureRazorpayPayment } =
+    const { verifyRazorpaySignature, fetchRazorpayPaymentCaptured } =
       await import("./razorpay.server");
-    const valid = await verifyRazorpaySignature(
-      data.razorpay_order_id,
-      data.razorpay_payment_id,
-      data.razorpay_signature,
-    );
+    let valid: boolean;
+    try {
+      valid = await verifyRazorpaySignature(
+        data.razorpay_order_id,
+        data.razorpay_payment_id,
+        data.razorpay_signature,
+      );
+    } catch (error) {
+      console.error("Failed to verify Razorpay signature:", error);
+      throw new Error("Payment verification failed. Contact support if any amount was deducted.");
+    }
 
     if (!valid) {
       throw new Error("Payment verification failed. Contact support if any amount was deducted.");
     }
 
-    // Never trust client-supplied items/prices: recompute from DB, then
-    // confirm Razorpay actually captured the expected amount for this order.
-    const expectedPaise = await computeExpectedTotalPaise(context.supabase, items);
+    // Profile must be complete before any Razorpay payment fetch/capture.
+    const { data: profile, error: profileError } = await context.supabase
+      .from("profiles")
+      .select("*")
+      .eq("id", context.userId)
+      .maybeSingle();
+
+    if (profileError) {
+      console.error("Failed to load profile for payment verification:", profileError);
+      throw new Error("Payment verification failed. Contact support if any amount was deducted.");
+    }
+    if (!profile || !isProfileComplete(profile)) {
+      throw new Error("Complete your profile before placing this order.");
+    }
+
+    // Load + validate the pending checkout BEFORE any amount recompute or
+    // capture: the pending row (created server-side at checkout-create) is
+    // authoritative for user/items/amount, and an already-consumed pending
+    // returns its existing order without re-validating stock/prices.
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+
+    const existingOrderForUser = async () => {
+      const { data: existing } = await supabaseAdmin
+        .from("orders")
+        .select("id")
+        .eq("razorpay_payment_id", data.razorpay_payment_id)
+        .eq("user_id", context.userId)
+        .maybeSingle();
+      return existing;
+    };
+
+    const { data: pending, error: pendingError } = await supabaseAdmin
+      .from("pending_checkouts")
+      .select("*")
+      .eq("razorpay_order_id", data.razorpay_order_id)
+      .maybeSingle();
+
+    if (pendingError) {
+      console.error("Failed to load pending checkout:", pendingError);
+      throw new Error("Payment verification failed. Contact support if any amount was deducted.");
+    }
+
+    if (!pending) {
+      // No pending row = no new order. Only this user's already-placed
+      // order for this payment can be returned (idempotent retry).
+      const existingOrder = await existingOrderForUser();
+      if (existingOrder) {
+        return { ok: true as const, orderId: existingOrder.id };
+      }
+      throw new Error("Payment verification failed. Contact support if any amount was deducted.");
+    }
+
+    if (pending.user_id !== context.userId) {
+      throw new Error("Payment verification failed. Contact support if any amount was deducted.");
+    }
+
+    // Already-consumed pending = this payment was placed (sequential retry
+    // or the webhook beat us). Return the existing order; do not re-run
+    // stock/price recomputation (the first order may have sold the car out).
+    if (pending.consumed_at !== null) {
+      const existingOrder = await existingOrderForUser();
+      if (existingOrder) {
+        return { ok: true as const, orderId: existingOrder.id };
+      }
+      throw new Error("Payment verification failed. Contact support if any amount was deducted.");
+    }
+
+    const pendingAgeMs = Date.now() - new Date(pending.created_at).getTime();
+    if (!Number.isFinite(pendingAgeMs) || pendingAgeMs > 30 * 60 * 1000) {
+      console.error("Pending checkout expired:", {
+        razorpay_order_id: data.razorpay_order_id,
+        pendingAgeMs,
+      });
+      throw new Error("Payment verification failed. Contact support if any amount was deducted.");
+    }
+
+    // Expected amount is bound to the pending row created at checkout-create,
+    // not to client-supplied items. The RPC re-asserts the total under lock.
+    const expectedPaise = Number(pending.amount_paise);
 
     let payment: RazorpayPayment;
     try {
-      payment = await fetchRazorpayPayment(data.razorpay_payment_id);
-      // Some flows are only authorized at handler time (auto-capture delayed):
-      // capture the exact expected amount, then re-fetch and require captured.
-      if (payment.status === "authorized" && payment.order_id === data.razorpay_order_id) {
-        await captureRazorpayPayment(data.razorpay_payment_id, expectedPaise);
-        payment = await fetchRazorpayPayment(data.razorpay_payment_id);
-      }
+      payment = await fetchRazorpayPaymentCaptured(
+        data.razorpay_payment_id,
+        expectedPaise,
+        data.razorpay_order_id,
+      );
     } catch (error) {
-      console.error("Failed to fetch Razorpay payment for verification:", error);
+      console.error("Failed to fetch/capture Razorpay payment for verification:", error);
       throw new Error("Payment verification failed. Contact support if any amount was deducted.");
     }
 
@@ -169,27 +278,47 @@ export const verifyCheckoutPayment = createServerFn({ method: "POST" })
       throw new Error("Payment verification failed. Contact support if any amount was deducted.");
     }
 
-    const { data: profile, error: profileError } = await context.supabase
-      .from("profiles")
-      .select("*")
-      .eq("id", context.userId)
-      .maybeSingle();
-
-    if (profileError) {
-      console.error("Failed to load profile for payment verification:", profileError);
+    // Authoritative items come from the pending row, not the client payload.
+    const pendingItems = pending.items as unknown as CartItem[];
+    if (
+      !Array.isArray(pendingItems) ||
+      pendingItems.length === 0 ||
+      !pendingItems.every(
+        (item) =>
+          item &&
+          typeof item === "object" &&
+          typeof item.car_id === "string" &&
+          Number.isInteger(item.quantity),
+      )
+    ) {
+      console.error("Pending checkout has invalid items:", {
+        razorpay_order_id: data.razorpay_order_id,
+      });
       throw new Error("Payment verification failed. Contact support if any amount was deducted.");
     }
-    if (!profile || !isProfileComplete(profile)) {
-      throw new Error("Complete your profile before placing this order.");
+    let authoritativeItems: CartItem[];
+    try {
+      authoritativeItems = aggregateItems(pendingItems);
+    } catch (error) {
+      console.error("Pending checkout items failed validation:", error);
+      throw new Error("Payment verification failed. Contact support if any amount was deducted.");
     }
 
-    const { data: orderId, error } = await context.supabase.rpc("place_paid_order", {
-      items,
+    const { data: orderId, error } = await supabaseAdmin.rpc("place_paid_order", {
+      items: authoritativeItems,
       p_razorpay_order_id: data.razorpay_order_id,
       p_razorpay_payment_id: data.razorpay_payment_id,
+      p_user_id: pending.user_id,
+      p_expected_paise: pending.amount_paise,
     });
 
     if (error) {
+      // Concurrent loser (webhook or parallel verify placed the order first):
+      // return the existing order instead of stranding a paid customer.
+      const existingOrder = await existingOrderForUser();
+      if (existingOrder) {
+        return { ok: true as const, orderId: existingOrder.id };
+      }
       console.error("place_paid_order failed:", error);
       throw new Error("Payment verification failed. Contact support if any amount was deducted.");
     }

@@ -67,7 +67,11 @@ export async function uploadMedia(file: File, folder: string): Promise<string> {
     throw new Error("Invalid upload folder");
   }
   const isVideo = folder === "video";
-  const ext = file.name.split(".").pop()?.toLowerCase().replace(/[^a-z0-9]/g, "") || "bin";
+  const dotIndex = file.name.lastIndexOf(".");
+  if (dotIndex <= 0 || dotIndex === file.name.length - 1) {
+    throw new Error("Unsupported file type");
+  }
+  const ext = file.name.slice(dotIndex + 1).toLowerCase().replace(/[^a-z0-9]/g, "") || "bin";
   const contentTypeByExtension = isVideo ? VIDEO_CONTENT_TYPE_BY_EXTENSION : IMAGE_CONTENT_TYPE_BY_EXTENSION;
   const allowedMimeTypes = isVideo ? VIDEO_MIME_TYPES : IMAGE_MIME_TYPES;
   const contentType = contentTypeByExtension[ext];

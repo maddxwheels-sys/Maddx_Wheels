@@ -5,6 +5,15 @@
 > `drizzle/` casually, and do not rewrite published git history. This file is a
 > ready-to-paste request list only.
 
+## Status
+
+Code-side fixes and the database migration (`drizzle/migrations/0008_security_hardening.sql`,
+mirrored in `supabase/setup.sql`) are **written in this repo but NOT yet applied to the
+live database**. Apply 0008 in the Supabase SQL editor together with deploying the app
+code (service-role `pending_checkouts` + webhook). Before applying, run the preflight
+queries in the migration header notes (duplicate razorpay ids, orphan orders, dirty
+profiles) — CHECK/FK constraints were added `NOT VALID`, so validate them after cleanup.
+
 ## Copy-paste prompt
 
 ```text

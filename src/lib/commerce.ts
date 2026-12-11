@@ -40,7 +40,11 @@ export const sessionQuery = {
   refetchOnWindowFocus: true,
 };
 
-export async function fetchIsAdmin(userId: string): Promise<boolean> {
+// Admin requires BOTH the owner email and an 'admin' user_roles row; the
+// admin page also enforces email+role before rendering the dashboard.
+// Fail-closed: missing/null/wrong email returns false without querying.
+export async function fetchIsAdmin(userId: string, email?: string | null): Promise<boolean> {
+  if (!isAdminEmail(email)) return false;
   const { data, error } = await supabase.from("user_roles").select("role").eq("user_id", userId).eq("role", "admin").maybeSingle();
   if (error) throw error;
   return !!data;

@@ -1,5 +1,5 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { z } from "zod";
 import type { User } from "@supabase/supabase-js";
@@ -25,6 +25,20 @@ export const Route = createFileRoute("/admin")({
 const input = "w-full rounded-lg border border-input bg-background px-3 py-2 text-sm outline-hidden focus:border-primary";
 const btn = "rounded-full bg-primary px-5 py-2 text-sm font-semibold text-primary-foreground hover:opacity-90 disabled:opacity-50";
 
+const UPLOAD_ERROR_MESSAGES = new Set([
+  "Unsupported file type",
+  "File is empty",
+  "File is too large. Videos must be 50MB or smaller.",
+  "File is too large. Images must be 10MB or smaller.",
+  "Invalid upload folder",
+  "Could not create link",
+]);
+
+function messageFromUnknownError(error: unknown): string {
+  if (error instanceof Error && UPLOAD_ERROR_MESSAGES.has(error.message)) return error.message;
+  return "Something went wrong. Please try again.";
+}
+
 function AdminPage() {
   const qc = useQueryClient();
   const [user, setUser] = useState<User | null>(null);
@@ -32,12 +46,30 @@ function AdminPage() {
   const [isAdmin, setIsAdmin] = useState<boolean | null>(null);
   const [roleError, setRoleError] = useState<string | null>(null);
   const [roleRetry, setRoleRetry] = useState(0);
+  const [signingOut, setSigningOut] = useState(false);
+  const signingOutRef = useRef(false);
+  const [authLoadError, setAuthLoadError] = useState(false);
 
   async function signOutAll() {
-    await qc.cancelQueries();
-    qc.clear();
-    const { error } = await supabase.auth.signOut();
-    if (error) alert(error.message);
+    if (signingOutRef.current) return;
+    signingOutRef.current = true;
+    setSigningOut(true);
+    try {
+      const { error } = await supabase.auth.signOut();
+      if (error) {
+        console.error(error);
+        alert("Something went wrong. Please try again.");
+        return;
+      }
+      await qc.cancelQueries();
+      qc.clear();
+    } catch (error) {
+      console.error(error);
+      alert("Something went wrong. Please try again.");
+    } finally {
+      signingOutRef.current = false;
+      setSigningOut(false);
+    }
   }
 
   useEffect(() => {
@@ -45,7 +77,15 @@ function AdminPage() {
     const { data: sub } = supabase.auth.onAuthStateChange((_e, s) => {
       if (!cancelled) setUser(s?.user ?? null);
     });
-    supabase.auth.getUser().then(({ data }) => { if (!cancelled) setUser(data.user); }).catch(() => {}).finally(() => setReady(true));
+    supabase.auth.getUser().then(({ data, error }) => {
+      if (cancelled) return;
+      if (error && error.name !== "AuthSessionMissingError") {
+        console.error(error);
+        setAuthLoadError(true);
+        return;
+      }
+      setUser(data.user);
+    }).catch((error) => { console.error(error); if (!cancelled) setAuthLoadError(true); }).finally(() => setReady(true));
     return () => { cancelled = true; sub.subscription.unsubscribe(); };
   }, []);
 
@@ -62,7 +102,8 @@ function AdminPage() {
       .then(({ data, error }) => {
         if (cancelled) return;
         if (error) {
-          setRoleError(error.message);
+          console.error(error);
+          setRoleError("Could not check access. Please try again.");
           setIsAdmin(false);
           return;
         }
@@ -70,7 +111,8 @@ function AdminPage() {
       })
       .catch((err) => {
         if (cancelled) return;
-        setRoleError(err instanceof Error ? err.message : "Could not check access");
+        console.error(err);
+        setRoleError("Could not check access. Please try again.");
         setIsAdmin(false);
       });
     return () => { cancelled = true; };
@@ -81,19 +123,25 @@ function AdminPage() {
       <SiteHeader />
       <div className="mx-auto max-w-6xl px-4 py-8 sm:px-6">
         {!ready ? <p className="text-muted-foreground">Loading…</p>
+          : !user && authLoadError ? (
+            <div className="rounded-2xl border border-border p-6">
+              <p role="alert">Could not load your session. Please retry.</p>
+              <button className={`${btn} mt-4`} onClick={() => window.location.reload()}>Retry</button>
+            </div>
+          )
           : !user ? <AuthForm />
           : isAdmin === null ? <p className="text-muted-foreground">Checking access…</p>
           : !isAdmin ? (
             <div className="rounded-2xl border border-border p-6">
               {roleError ? (
                 <>
-                  <p>Could not check access: {roleError}</p>
+                  <p>{roleError}</p>
                   <button className={`${btn} mt-4`} onClick={() => { setRoleError(null); setIsAdmin(null); setRoleRetry((c) => c + 1); }}>Retry</button>
                 </>
               ) : <p>This account ({user.email}) is not the shop owner account.</p>}
-              <button className={`${btn} mt-4`} onClick={signOutAll}>Sign out</button>
+              <button className={`${btn} mt-4`} onClick={signOutAll} disabled={signingOut}>Sign out</button>
             </div>
-          ) : <Dashboard email={user.email ?? ""} onSignOut={signOutAll} />}
+          ) : <Dashboard email={user.email ?? ""} onSignOut={signOutAll} signingOut={signingOut} />}
       </div>
     </main>
   );
@@ -109,12 +157,22 @@ function AuthForm() {
   const [msg, setMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [cooldown, setCooldown] = useState(0);
+  const [failedAttempts, setFailedAttempts] = useState(0);
+  const [lockedUntil, setLockedUntil] = useState(0);
+  const [now, setNow] = useState(Date.now());
+  const lockRemainingSeconds = Math.max(0, Math.ceil((lockedUntil - now) / 1000));
 
   useEffect(() => {
     if (cooldown <= 0) return;
     const t = setTimeout(() => setCooldown((c) => c - 1), 1000);
     return () => clearTimeout(t);
   }, [cooldown]);
+
+  useEffect(() => {
+    if (lockedUntil <= 0) return;
+    const id = setInterval(() => setNow(Date.now()), 500);
+    return () => clearInterval(id);
+  }, [lockedUntil]);
 
   async function sendOtp(e?: FormEvent<HTMLFormElement>) {
     e?.preventDefault();
@@ -134,7 +192,8 @@ function AuthForm() {
       if (lower.includes("rate limit")) {
         setMsg("Supabase email rate limit reached (2 emails/hour on default SMTP). Wait a bit, use Custom SMTP in Supabase Settings, or enter your last OTP below.");
       } else {
-        setMsg(error.message);
+        console.error(error);
+        setMsg("Something went wrong. Please try again.");
       }
       return;
     }
@@ -145,6 +204,7 @@ function AuthForm() {
 
   async function verifyOtp(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
+    if (lockRemainingSeconds > 0) return;
     const parsed = otpSchema.safeParse({ token: otp });
     if (!parsed.success) {
       setMsg(parsed.error.issues[0]?.message ?? "Enter a valid OTP.");
@@ -158,7 +218,21 @@ function AuthForm() {
       type: "email",
     });
     setBusy(false);
-    if (error) setMsg(error.message);
+    if (error) {
+      console.error(error);
+      const attempts = failedAttempts + 1;
+      setFailedAttempts(attempts);
+      if (attempts >= 5) {
+        setFailedAttempts(0);
+        setLockedUntil(Date.now() + 60000);
+        setMsg("Too many failed attempts. Try again in 60 seconds.");
+      } else {
+        setMsg("Something went wrong. Please try again.");
+      }
+      return;
+    }
+    setFailedAttempts(0);
+    setLockedUntil(0);
   }
 
   if (step === "request") {
@@ -206,7 +280,7 @@ function AuthForm() {
         required
       />
       {msg && <p className="text-sm text-primary">{msg}</p>}
-      <button disabled={busy} className={`${btn} w-full`}>{busy ? "Verifying…" : "Verify & Sign in"}</button>
+      <button disabled={busy || lockRemainingSeconds > 0} className={`${btn} w-full`}>{busy ? "Verifying…" : lockRemainingSeconds > 0 ? `Try again in ${lockRemainingSeconds}s` : "Verify & Sign in"}</button>
       <div className="flex items-center justify-between text-sm text-muted-foreground">
         <button type="button" disabled={busy || cooldown > 0} onClick={() => sendOtp()} className="hover:text-primary disabled:opacity-50">
           {cooldown > 0 ? `Resend in ${cooldown}s` : "Resend OTP"}
@@ -219,7 +293,7 @@ function AuthForm() {
   );
 }
 
-function Dashboard({ email, onSignOut }: { email: string; onSignOut: () => void | Promise<void> }) {
+function Dashboard({ email, onSignOut, signingOut }: { email: string; onSignOut: () => void | Promise<void>; signingOut?: boolean }) {
   const [tab, setTab] = useState<"cars" | "orders" | "customers" | "categories" | "video">("cars");
   return (
     <div>
@@ -228,7 +302,7 @@ function Dashboard({ email, onSignOut }: { email: string; onSignOut: () => void 
           <h1 className="font-display text-4xl">Shop dashboard</h1>
           <p className="truncate text-sm text-muted-foreground">{email}</p>
         </div>
-        <button className="rounded-full border border-border px-4 py-2 text-sm hover:border-primary" onClick={onSignOut}>Sign out</button>
+        <button className="rounded-full border border-border px-4 py-2 text-sm hover:border-primary disabled:opacity-50" onClick={onSignOut} disabled={signingOut}>Sign out</button>
       </div>
       <div className="mt-6 flex gap-2 overflow-x-auto">
         {(["cars", "orders", "customers", "categories", "video"] as const).map((t) => (
@@ -272,6 +346,7 @@ function CarsAdmin() {
   }
 
   async function add(e: FormEvent<HTMLFormElement>) {
+    if (busy) return;
     e.preventDefault();
     const form = e.currentTarget;
     const f = new FormData(form);
@@ -284,13 +359,15 @@ function CarsAdmin() {
     try {
       const file = f.get("image");
       const image_url = file instanceof File && file.size > 0 ? await uploadMedia(file, "cars") : null;
-      const { error } = await supabase.from("cars").insert({ ...p.data, description: p.data.description ?? null, image_url });
+      const { data, error } = await supabase.from("cars").insert({ ...p.data, description: p.data.description ?? null, image_url }).select("id");
       if (error) throw error;
+      if (!data?.length) { setMsg("Car not found or no permission — refresh"); return; }
       form.reset();
       setMsg("Car added ✓");
       qc.invalidateQueries({ queryKey: carsQuery.queryKey });
     } catch (err) {
-      setMsg(err instanceof Error ? err.message : "Could not add the car");
+      console.error(err);
+      setMsg(messageFromUnknownError(err));
     } finally { setBusy(false); }
   }
 
@@ -298,7 +375,7 @@ function CarsAdmin() {
     markPending(id, true);
     try {
       const { data, error } = await supabase.from("cars").update(patch).eq("id", id).select("id");
-      if (error) alert(error.message);
+      if (error) { console.error(error); alert("Something went wrong. Please try again."); }
       else if (!data?.length) setMsg("Car not found or no permission — refresh");
     } finally {
       markPending(id, false);
@@ -310,7 +387,7 @@ function CarsAdmin() {
     markPending(id, true);
     try {
       const { data, error } = await supabase.from("cars").delete().eq("id", id).select("id");
-      if (error) alert(error.message);
+      if (error) { console.error(error); alert("Something went wrong. Please try again."); }
       else if (!data?.length) setMsg("Car not found or no permission — refresh");
     } finally {
       markPending(id, false);
@@ -371,7 +448,7 @@ function CarsAdmin() {
         </div>
         {(cars.isError || cats.isError) && (
           <div className="mt-4 rounded-xl border border-destructive/40 p-4 text-sm">
-            <p>{(cars.error as Error | null)?.message ?? (cats.error as Error | null)?.message ?? "Could not load cars."}</p>
+            <p>Could not load cars.</p>
             <button onClick={() => { void cars.refetch(); void cats.refetch(); }} className={`${btn} mt-3`}>Retry</button>
           </div>
         )}
@@ -405,9 +482,20 @@ function CategoriesAdmin() {
   const cats = useQuery(categoriesQuery);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
+  const [pendingIds, setPendingIds] = useState<ReadonlySet<string>>(new Set());
   const refresh = () => qc.invalidateQueries({ queryKey: categoriesQuery.queryKey });
 
+  function markPending(id: string, on: boolean) {
+    setPendingIds((prev) => {
+      const next = new Set(prev);
+      if (on) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  }
+
   async function add(e: FormEvent<HTMLFormElement>) {
+    if (busy) return;
     e.preventDefault();
     if (cats.isError) { setMsg("Could not load categories — retry loading first"); return; }
     const form = e.currentTarget;
@@ -418,26 +506,35 @@ function CategoriesAdmin() {
     try {
       const file = f.get("image");
       const image_url = file instanceof File && file.size > 0 ? await uploadMedia(file, "categories") : null;
-      const { error } = await supabase.from("categories").insert({ name: name.data, image_url, sort_order: (cats.data?.length ?? 0) + 1 });
+      const { data, error } = await supabase.from("categories").insert({ name: name.data, image_url, sort_order: (cats.data?.length ?? 0) + 1 }).select("id");
       if (error) throw error;
+      if (!data?.length) { setMsg("Category not found or no permission — refresh"); return; }
       form.reset(); refresh(); setMsg("Category added ✓");
-    } catch (err) { setMsg(err instanceof Error ? err.message : "Could not add"); } finally { setBusy(false); }
+    } catch (err) { console.error(err); setMsg(messageFromUnknownError(err)); } finally { setBusy(false); }
   }
   async function setImage(id: string, file: File) {
+    if (pendingIds.has(id)) return;
+    markPending(id, true);
     try {
       const image_url = await uploadMedia(file, "categories");
       const { data, error } = await supabase.from("categories").update({ image_url }).eq("id", id).select("id");
       if (error) throw error;
       if (!data?.length) { setMsg("Category not found or no permission — refresh"); refresh(); return; }
       refresh();
-    } catch (err) { alert(err instanceof Error ? err.message : "Upload failed"); }
+    } catch (err) { console.error(err); alert("Something went wrong. Please try again."); } finally { markPending(id, false); }
   }
   async function remove(id: string) {
+    if (pendingIds.has(id)) return;
     if (!confirm("Delete this category? Cars in it will stay but lose their category.")) return;
-    const { data, error } = await supabase.from("categories").delete().eq("id", id).select("id");
-    if (error) alert(error.message);
-    else if (!data?.length) setMsg("Category not found or no permission — refresh");
-    refresh(); qc.invalidateQueries({ queryKey: carsQuery.queryKey });
+    markPending(id, true);
+    try {
+      const { data, error } = await supabase.from("categories").delete().eq("id", id).select("id");
+      if (error) { console.error(error); alert("Something went wrong. Please try again."); }
+      else if (!data?.length) setMsg("Category not found or no permission — refresh");
+    } finally {
+      markPending(id, false);
+      refresh(); qc.invalidateQueries({ queryKey: carsQuery.queryKey });
+    }
   }
 
   return (
@@ -454,7 +551,7 @@ function CategoriesAdmin() {
       <div className="min-w-0">
         {cats.isError && (
           <div className="mb-4 rounded-xl border border-destructive/40 p-4 text-sm">
-            <p>{(cats.error as Error | null)?.message ?? "Could not load categories."}</p>
+            <p>Could not load categories.</p>
             <button onClick={() => { void cats.refetch(); }} className={`${btn} mt-3`}>Retry</button>
           </div>
         )}
@@ -466,11 +563,11 @@ function CategoriesAdmin() {
               <span className="absolute inset-0 grid place-items-center bg-background/40 font-display text-2xl">{c.name}</span>
             </div>
             <div className="flex items-center justify-between gap-2 p-3">
-              <label className="cursor-pointer rounded-full border border-border px-3 py-1 text-xs hover:border-primary">
+              <label className={`rounded-full border border-border px-3 py-1 text-xs hover:border-primary ${pendingIds.has(c.id) ? "cursor-not-allowed opacity-50" : "cursor-pointer"}`}>
                 {c.image_url ? "Change photo" : "Add photo"}
-                <input type="file" accept="image/*" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; if (f) setImage(c.id, f); e.target.value = ""; }} />
+                <input type="file" accept="image/*" className="hidden" disabled={pendingIds.has(c.id)} onChange={(e) => { const f = e.target.files?.[0]; if (f) setImage(c.id, f); e.target.value = ""; }} />
               </label>
-              <button onClick={() => remove(c.id)} className="rounded-full border border-border px-3 py-1 text-xs text-destructive hover:border-destructive">Delete</button>
+              <button onClick={() => remove(c.id)} disabled={pendingIds.has(c.id)} className="rounded-full border border-border px-3 py-1 text-xs text-destructive hover:border-destructive disabled:opacity-50">Delete</button>
             </div>
           </li>
         ))}
@@ -488,7 +585,7 @@ function VideoAdmin() {
   const [msg, setMsg] = useState<string | null>(null);
 
   async function upload(file: File) {
-    if (!["video/mp4", "video/webm", "video/quicktime"].includes(file.type)) { setMsg("Please choose an MP4, WebM or QuickTime video file"); return; }
+    if (busy) return;
     if (file.size > 50 * 1024 * 1024) { setMsg("Video must be under 50 MB"); return; }
     setBusy(true); setMsg(null);
     try {
@@ -498,18 +595,18 @@ function VideoAdmin() {
       if (!data?.length) { setMsg("Video not found or no permission — refresh"); return; }
       qc.invalidateQueries({ queryKey: settingsQuery.queryKey });
       setMsg("Homepage video updated ✓");
-    } catch (err) { setMsg(err instanceof Error ? err.message : "Upload failed"); } finally { setBusy(false); }
+    } catch (err) { console.error(err); setMsg(messageFromUnknownError(err)); } finally { setBusy(false); }
   }
   async function clear() {
     if (!confirm("Remove homepage video?")) return;
     setBusy(true); setMsg(null);
     try {
       const { data, error } = await supabase.from("site_settings").update({ hero_video_url: null }).eq("id", 1).select("id");
-      if (error) { setMsg(error.message); return; }
+      if (error) { console.error(error); setMsg("Something went wrong. Please try again."); return; }
       if (!data?.length) { setMsg("Video not found or no permission — refresh"); return; }
       qc.invalidateQueries({ queryKey: settingsQuery.queryKey });
       setMsg("Video removed");
-    } catch (err) { setMsg(err instanceof Error ? err.message : "Could not remove video"); } finally { setBusy(false); }
+    } catch (err) { console.error(err); setMsg(messageFromUnknownError(err)); } finally { setBusy(false); }
   }
 
   const url = settings.data?.hero_video_url;
@@ -519,7 +616,7 @@ function VideoAdmin() {
       <p className="text-sm text-muted-foreground">This plays silently on a loop at the top of the homepage. Use an MP4 under 50 MB; a short 10–30 second clip works best.</p>
       {settings.isError ? (
         <div className="rounded-xl border border-destructive/40 p-4 text-sm" role="alert">
-          <p>Could not load the current video: {(settings.error as Error | null)?.message ?? "Unknown error"}</p>
+          <p>Could not load the current video. Please try again.</p>
           <button onClick={() => { void settings.refetch(); }} className={`${btn} mt-3`}>Retry</button>
         </div>
       ) : url ? <video src={url} controls muted className="aspect-video w-full rounded-xl bg-background object-cover" /> : <p className="rounded-xl border border-dashed border-border p-8 text-center text-sm text-muted-foreground">No video yet</p>}
@@ -546,7 +643,7 @@ function OrdersAdmin() {
     setPendingId(id);
     try {
       const { data, error } = await supabase.from("orders").update({ status, updated_at: new Date().toISOString() }).eq("id", id).select("id");
-      if (error) { alert(error.message); return; }
+      if (error) { console.error(error); alert("Something went wrong. Please try again."); return; }
       if (!data?.length) { alert("Order not found or no permission — refresh"); return; }
     } finally {
       setPendingId(null);
@@ -562,7 +659,7 @@ function OrdersAdmin() {
       </div>
       {(orders.isError || profiles.isError) ? (
         <div className="mt-6 rounded-2xl border border-destructive/40 p-6 text-sm">
-          <p>{(orders.error as Error | null)?.message ?? (profiles.error as Error | null)?.message ?? "Could not load orders."}</p>
+          <p>Could not load orders.</p>
           <button onClick={() => { void orders.refetch(); void profiles.refetch(); }} className={`${btn} mt-3`}>Retry</button>
         </div>
       ) : orders.isLoading ? <p className="mt-6 text-muted-foreground">Loading orders…</p> : !orders.data?.length ? (
@@ -611,7 +708,7 @@ function CustomersAdmin() {
       </div>
       {profiles.isError ? (
         <div className="mt-6 rounded-2xl border border-destructive/40 p-6 text-sm">
-          <p>{(profiles.error as Error | null)?.message ?? "Could not load customers."}</p>
+          <p>Could not load customers.</p>
           <button onClick={() => { void profiles.refetch(); }} className={`${btn} mt-3`}>Retry</button>
         </div>
       ) : profiles.isLoading ? <p className="mt-6 text-muted-foreground">Loading customers…</p> : !profiles.data?.length ? (

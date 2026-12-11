@@ -72,5 +72,13 @@ export default tseslint.config(
       ],
     },
   },
+  {
+    // Server routes legitimately import server modules (incl. dynamically).
+    files: ["src/routes/api/**/*.*"],
+    rules: {
+      "no-restricted-imports": "off",
+      "no-restricted-syntax": "off",
+    },
+  },
   eslintPluginPrettier,
 );

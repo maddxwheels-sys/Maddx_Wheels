@@ -10,7 +10,7 @@ export function SiteHeader({ overlay = false }: { overlay?: boolean }) {
   const cart = useCart();
   const session = useQuery(sessionQuery);
   const user = session.data?.user;
-  const adminRole = useQuery({ queryKey: ["is-admin", user?.id], queryFn: () => fetchIsAdmin(user!.id), enabled: !!user });
+  const adminRole = useQuery({ queryKey: ["is-admin", user?.id], queryFn: () => fetchIsAdmin(user!.id, user!.email), enabled: !!user });
   const isAdmin = adminRole.data === true;
   return (
     <header className={`${overlay ? "absolute" : "sticky bg-background/90 backdrop-blur border-b border-border"} inset-x-0 top-0 z-20`}>
@@ -27,7 +27,7 @@ export function SiteHeader({ overlay = false }: { overlay?: boolean }) {
             <span className="hidden sm:inline">Cart</span>
             {cart.count > 0 && <span className="absolute -right-1.5 -top-1.5 grid h-5 min-w-5 place-items-center rounded-full bg-primary px-1 text-[10px] font-bold text-primary-foreground sm:-right-2">{cart.count}</span>}
           </Link>
-          {session.isLoading ? (
+          {session.isLoading || (user && adminRole.isLoading) ? (
             <span aria-hidden="true" className="grid h-10 w-10 shrink-0 place-items-center rounded-full border border-border text-muted-foreground">…</span>
           ) : (
             <>

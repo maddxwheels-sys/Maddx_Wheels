@@ -1,6 +1,6 @@
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { SiteHeader } from "@/components/SiteHeader";
 import { GoogleSignInButton } from "@/components/GoogleSignInButton";
 import { supabase } from "@/integrations/supabase/client";
@@ -45,25 +45,60 @@ function AccountPage() {
     queryFn: () => fetchOrders(user!.id),
     enabled: !!user,
   });
-  const adminRole = useQuery({ queryKey: ["is-admin", user?.id], queryFn: () => fetchIsAdmin(user!.id), enabled: !!user });
+  const adminRole = useQuery({ queryKey: ["is-admin", user?.id], queryFn: () => fetchIsAdmin(user!.id, user!.email), enabled: !!user });
   const [signOutError, setSignOutError] = useState<string | null>(null);
+  const [signingOut, setSigningOut] = useState(false);
+  const signingOutRef = useRef(false);
+  const [paymentExpired, setPaymentExpired] = useState(false);
+
+  useEffect(() => {
+    try {
+      if (sessionStorage.getItem("maddx-payment-expired") === "1") {
+        sessionStorage.removeItem("maddx-payment-expired");
+        setPaymentExpired(true);
+      }
+    } catch {
+      // Storage may be unavailable; there is nothing to show in that case.
+    }
+  }, []);
+
+  useEffect(() => {
+    if (profile.error) console.error(profile.error);
+  }, [profile.error]);
+
+  useEffect(() => {
+    if (orders.error) console.error(orders.error);
+  }, [orders.error]);
 
   async function signOut() {
+    if (signingOutRef.current) return;
+    signingOutRef.current = true;
+    setSigningOut(true);
     setSignOutError(null);
-    const { error } = await supabase.auth.signOut();
-    if (error) {
-      setSignOutError(error.message || "Could not sign out. Please try again.");
-      return;
+    try {
+      const { error } = await supabase.auth.signOut();
+      if (error) {
+        console.error(error);
+        setSignOutError("Could not sign out. Please try again.");
+        return;
+      }
+      await qc.cancelQueries();
+      qc.clear();
+      await navigate({ to: "/account", search: {}, replace: true });
+    } catch (error) {
+      console.error(error);
+      setSignOutError("Could not sign out. Please try again.");
+    } finally {
+      signingOutRef.current = false;
+      setSigningOut(false);
     }
-    await qc.cancelQueries();
-    qc.clear();
-    await navigate({ to: "/account", search: {}, replace: true });
   }
 
   return (
     <main className="min-h-screen bg-background text-foreground">
       <SiteHeader />
       <div className="mx-auto max-w-6xl px-4 py-8 sm:px-6 sm:py-12">
+        {paymentExpired && <p role="alert" className="mb-6 rounded-2xl border border-destructive/40 bg-card p-4 text-sm text-destructive">Your session expired during payment. Please sign in again and check your orders before trying to pay again.</p>}
         {session.isLoading ? <p className="text-muted-foreground">Loading your account…</p> : session.isError ? (
           <section className="mx-auto max-w-md rounded-3xl border border-border bg-card p-6 sm:p-8">
             <p role="alert" className="text-sm text-destructive">Could not load your session. Please retry.</p>
@@ -90,7 +125,10 @@ function AccountPage() {
                     Open Dashboard
                   </Link>
                 )}
-                <button onClick={signOut} className="rounded-full border border-border px-4 py-2 text-sm hover:border-primary">Sign out</button>
+                {adminRole.isError && (
+                  <button type="button" onClick={() => adminRole.refetch()} className="rounded-full border border-border px-4 py-2 text-sm hover:border-primary">Could not verify dashboard access — Retry</button>
+                )}
+                <button onClick={signOut} disabled={signingOut} className="rounded-full border border-border px-4 py-2 text-sm hover:border-primary disabled:opacity-50">Sign out</button>
               </div>
             </div>
             {signOutError && <p role="alert" className="mt-3 text-sm text-destructive">{signOutError}</p>}
@@ -100,7 +138,7 @@ function AccountPage() {
                 <p className="mt-1 text-sm text-muted-foreground">Required before placing an order. Only you and the shop owner can see these.</p>
                 {profile.isLoading ? <p className="mt-5 text-sm text-muted-foreground">Loading details…</p> : profile.isError ? (
                   <div className="mt-5 space-y-3">
-                    <p role="alert" className="text-sm text-destructive">Could not load your delivery details{profile.error?.message ? `: ${profile.error.message}` : ""}. Please try again.</p>
+                    <p role="alert" className="text-sm text-destructive">Could not load your delivery details. Please try again.</p>
                     <button type="button" onClick={() => profile.refetch()} className="rounded-full border border-border px-4 py-2 text-sm hover:border-primary">Retry</button>
                   </div>
                 ) : (
@@ -116,7 +154,7 @@ function AccountPage() {
                 <h2 className="font-display text-3xl">My orders</h2>
                 {orders.isLoading ? <p className="mt-4 text-muted-foreground">Loading orders…</p> : orders.isError ? (
                   <div className="mt-4 space-y-3 rounded-2xl border border-dashed border-border p-8 text-center">
-                    <p role="alert" className="text-sm text-destructive">Could not load your orders{orders.error?.message ? `: ${orders.error.message}` : ""}. Please try again.</p>
+                    <p role="alert" className="text-sm text-destructive">Could not load your orders. Please try again.</p>
                     <button type="button" onClick={() => orders.refetch()} className="rounded-full border border-border px-4 py-2 text-sm hover:border-primary">Retry</button>
                   </div>
                 ) : !orders.data?.length ? (
@@ -160,10 +198,11 @@ function ProfileForm({ userId, email, profile, onSaved }: { userId: string; emai
     setBusy(true); setMessage(null);
     try {
       const { error } = await supabase.from("profiles").upsert({ id: userId, email, ...parsed.data, updated_at: new Date().toISOString() });
-      if (error) { setMessage(error.message); return; }
+      if (error) { console.error(error); setMessage("Could not save. Please try again."); return; }
       setMessage("Delivery details saved ✓");
       onSaved();
-    } catch {
+    } catch (error) {
+      console.error(error);
       setMessage("Could not save. Please try again.");
     } finally {
       setBusy(false);

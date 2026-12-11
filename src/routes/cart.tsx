@@ -106,6 +106,7 @@ function CartPage() {
   const busyRef = useRef(false);
   const verifyBusyRef = useRef(false);
   const reconciledAtRef = useRef<number | null>(null);
+  const carsById = new Map((cars.data ?? []).map((car) => [car.id, car] as const));
 
   useEffect(() => {
     if (!cart.loaded || !cars.data) return;
@@ -117,7 +118,10 @@ function CartPage() {
   async function checkout() {
     if (busyRef.current) return;
     if (!user) { await navigate({ to: "/account", search: { next: "cart" } }); return; }
-    const items = cart.lines.map((line) => ({ car_id: line.car_id, quantity: line.quantity }));
+    // Reconcile against fresh car data FIRST, then snapshot items from the result.
+    const lines = cars.data ? cart.reconcile(cars.data) : cart.lines;
+    if (lines.length === 0) { setError("Your cart is empty."); return; }
+    const items = lines.map((line) => ({ car_id: line.car_id, quantity: line.quantity }));
     busyRef.current = true;
     setBusy(true);
     setError(null);
@@ -153,15 +157,24 @@ function CartPage() {
           verifyBusyRef.current = true;
           try {
             const verifyRes = await verifyCheckoutPayment({ data: { ...payment, items } });
-            if (verifyRes?.orderId != null) setPlacedOrderId(String(verifyRes.orderId));
-            cart.clear();
-            setPlaced(true);
-            qc.invalidateQueries({ queryKey: ["my-orders", user.id] });
-            qc.invalidateQueries({ queryKey: carsQuery.queryKey });
+            if (verifyRes?.ok === true) {
+              if (verifyRes.orderId != null) setPlacedOrderId(String(verifyRes.orderId));
+              cart.clear();
+              setPlaced(true);
+              qc.invalidateQueries({ queryKey: ["my-orders", user.id] });
+              qc.invalidateQueries({ queryKey: carsQuery.queryKey });
+            } else {
+              setError("Payment verification failed. Contact support if any amount was deducted.");
+            }
           } catch (err) {
             const message = err instanceof Error ? err.message : "";
             if (/unauthorized|invalid token/i.test(message)) {
               setError("Your session expired after payment — please sign in again and contact support if the amount was deducted.");
+              try {
+                sessionStorage.setItem("maddx-payment-expired", "1");
+              } catch {
+                // Ignore storage errors; navigation below still carries the user to sign-in.
+              }
               await navigate({ to: "/account", search: { next: "cart" } });
               return;
             }
@@ -209,27 +222,38 @@ function CartPage() {
           </section>
         ) : (
           <div className="mt-8 grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_330px]">
-            <ul className="space-y-3">{cart.lines.map((line) => (
+            <ul className="space-y-3">{cart.lines.map((line) => {
+              const rawStockCap = carsById.get(line.car_id)?.quantity;
+              const stockCap = typeof rawStockCap === "number" && Number.isFinite(rawStockCap) ? Math.floor(rawStockCap) : 20;
+              return (
               <li key={line.car_id} className="grid grid-cols-[80px_minmax(0,1fr)] gap-3 rounded-2xl border border-border bg-card p-3 sm:grid-cols-[104px_minmax(0,1fr)_auto] sm:items-center sm:gap-4">
                 <div className="aspect-square overflow-hidden rounded-xl bg-secondary">{line.image_url && <img src={line.image_url} alt={line.name} className="h-full w-full object-cover" />}</div>
                 <div className="min-w-0"><h2 className="font-semibold leading-tight">{line.name}</h2><p className="mt-1 text-sm text-primary">{formatINR(line.price)}</p><p className="mt-1 text-xs text-muted-foreground">{line.stock}</p></div>
                 <div className="col-span-2 flex items-center justify-between gap-3 sm:col-span-1 sm:flex-col sm:items-end">
                   <div className="flex items-center rounded-full border border-border">
-                    <button aria-label={`Reduce ${line.name} quantity`} onClick={() => cart.setQuantity(line.car_id, line.quantity - 1)} className="p-2.5"><Minus className="h-4 w-4" /></button>
+                    <button aria-label={`Reduce ${line.name} quantity`} disabled={busy} onClick={() => cart.setQuantity(line.car_id, line.quantity - 1)} className="p-2.5 disabled:cursor-not-allowed disabled:opacity-40"><Minus className="h-4 w-4" /></button>
                     <span className="w-7 text-center text-sm">{line.quantity}</span>
-                    <button aria-label={`Increase ${line.name} quantity`} disabled={busy || line.quantity >= 20} onClick={() => cart.setQuantity(line.car_id, line.quantity + 1)} className="p-2.5 disabled:cursor-not-allowed disabled:opacity-40"><Plus className="h-4 w-4" /></button>
+                    <button aria-label={`Increase ${line.name} quantity`} disabled={busy || line.quantity >= Math.min(20, stockCap)} onClick={() => cart.setQuantity(line.car_id, line.quantity + 1, stockCap)} className="p-2.5 disabled:cursor-not-allowed disabled:opacity-40"><Plus className="h-4 w-4" /></button>
                   </div>
-                  <button aria-label={`Remove ${line.name}`} onClick={() => cart.remove(line.car_id)} className="p-2 text-muted-foreground hover:text-destructive"><Trash2 className="h-4 w-4" /></button>
+                  <button aria-label={`Remove ${line.name}`} disabled={busy} onClick={() => cart.remove(line.car_id)} className="p-2 text-muted-foreground hover:text-destructive disabled:cursor-not-allowed disabled:opacity-40"><Trash2 className="h-4 w-4" /></button>
                 </div>
               </li>
-            ))}</ul>
+              );
+            })}</ul>
             <aside className="rounded-2xl border border-border bg-card p-5 lg:sticky lg:top-24">
+              {cars.isError && (
+                <div role="alert" className="mb-4 rounded-xl border border-destructive/40 bg-destructive/10 p-3 text-sm text-destructive">
+                  <p>Could not load the latest car details. Prices and stock may be out of date.</p>
+                  <button type="button" onClick={() => void cars.refetch()} className="mt-2 rounded-full border border-destructive/40 px-3 py-1 text-xs font-semibold hover:bg-destructive/10">Retry</button>
+                </div>
+              )}
               <h2 className="font-display text-2xl">Order summary</h2>
               <div className="mt-4 flex justify-between text-sm"><span className="text-muted-foreground">{cart.count} item{cart.count === 1 ? "" : "s"}</span><span>{formatINR(cart.total)}</span></div>
               <div className="mt-3 flex justify-between border-t border-border pt-3 text-lg font-semibold"><span>Total</span><span>{formatINR(cart.total)}</span></div>
               <p className="mt-4 rounded-xl bg-secondary p-3 text-xs leading-5 text-muted-foreground">Secure online payment via <strong className="text-foreground">Razorpay</strong> (UPI, Cards, NetBanking &amp; Wallets).</p>
               {error && <p role="alert" className="mt-3 text-sm text-destructive">{error}</p>}
-              <button onClick={checkout} disabled={busy || session.isLoading} className="mt-5 w-full rounded-full bg-primary px-5 py-3 text-sm font-semibold text-primary-foreground disabled:opacity-60">{busy ? "Processing…" : user ? "Pay & place order" : "Sign in to place order"}</button>
+              {session.isError && <p className="mt-3 text-sm text-destructive">Your session could not be loaded. Please refresh the page or sign in again.</p>}
+              <button onClick={checkout} disabled={busy || session.isLoading || session.isError || cars.isLoading || cars.isError} className="mt-5 w-full rounded-full bg-primary px-5 py-3 text-sm font-semibold text-primary-foreground disabled:opacity-60">{busy ? "Processing…" : user ? "Pay & place order" : "Sign in to place order"}</button>
               <p className="mt-3 text-center text-xs text-muted-foreground">Delivery details are required before checkout.</p>
             </aside>
           </div>

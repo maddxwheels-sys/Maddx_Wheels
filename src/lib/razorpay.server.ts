@@ -10,11 +10,12 @@ function getRazorpayCredentials() {
 }
 
 export async function createRazorpayOrder(amountPaise: number, receipt: string) {
-  const { keyId, keySecret } = getRazorpayCredentials();
-  const auth = btoa(`${keyId}:${keySecret}`);
-
+  let keyId: string;
   let response: Response;
   try {
+    const credentials = getRazorpayCredentials();
+    keyId = credentials.keyId;
+    const auth = btoa(`${credentials.keyId}:${credentials.keySecret}`);
     response = await fetch("https://api.razorpay.com/v1/orders", {
       method: "POST",
       headers: {
@@ -35,7 +36,7 @@ export async function createRazorpayOrder(amountPaise: number, receipt: string) 
 
   if (!response.ok) {
     const errText = await response.text();
-    console.error(`Razorpay order creation failed (${response.status}): ${errText}`);
+    console.error(`Razorpay order creation failed (${response.status}): ${errText.slice(0, 500)}`);
     throw new Error("Payment provider error");
   }
 
@@ -82,11 +83,10 @@ export type RazorpayPayment = {
 };
 
 export async function fetchRazorpayPayment(paymentId: string): Promise<RazorpayPayment> {
-  const { keyId, keySecret } = getRazorpayCredentials();
-  const auth = btoa(`${keyId}:${keySecret}`);
-
   let response: Response;
   try {
+    const { keyId, keySecret } = getRazorpayCredentials();
+    const auth = btoa(`${keyId}:${keySecret}`);
     response = await fetch(
       `https://api.razorpay.com/v1/payments/${encodeURIComponent(paymentId)}`,
       {
@@ -102,7 +102,7 @@ export async function fetchRazorpayPayment(paymentId: string): Promise<RazorpayP
 
   if (!response.ok) {
     const errText = await response.text();
-    console.error(`Razorpay payment fetch failed (${response.status}): ${errText}`);
+    console.error(`Razorpay payment fetch failed (${response.status}): ${errText.slice(0, 500)}`);
     throw new Error("Payment provider error");
   }
 
@@ -144,12 +144,14 @@ export async function fetchRazorpayPayment(paymentId: string): Promise<RazorpayP
   };
 }
 
-export async function captureRazorpayPayment(paymentId: string, amountPaise: number): Promise<void> {
-  const { keyId, keySecret } = getRazorpayCredentials();
-  const auth = btoa(`${keyId}:${keySecret}`);
-
+export async function captureRazorpayPayment(
+  paymentId: string,
+  amountPaise: number,
+): Promise<RazorpayPayment> {
   let response: Response;
   try {
+    const { keyId, keySecret } = getRazorpayCredentials();
+    const auth = btoa(`${keyId}:${keySecret}`);
     response = await fetch(
       `https://api.razorpay.com/v1/payments/${encodeURIComponent(paymentId)}/capture`,
       {
@@ -166,9 +168,83 @@ export async function captureRazorpayPayment(paymentId: string, amountPaise: num
 
   if (!response.ok) {
     const errText = await response.text();
-    console.error(`Razorpay payment capture failed (${response.status}): ${errText}`);
+    console.error(`Razorpay payment capture failed (${response.status}): ${errText.slice(0, 500)}`);
     throw new Error("Payment provider error");
   }
+
+  let payment: RazorpayPayment;
+  try {
+    payment = (await response.json()) as RazorpayPayment;
+  } catch (error) {
+    console.error("Razorpay payment capture returned invalid JSON:", error);
+    throw new Error("Payment provider error");
+  }
+
+  const amountValid =
+    (typeof payment?.amount === "number" && Number.isFinite(payment.amount)) ||
+    (typeof payment?.amount === "string" && /^\d+$/.test(payment.amount));
+  if (
+    !payment ||
+    typeof payment !== "object" ||
+    !amountValid ||
+    typeof payment.currency !== "string" ||
+    !payment.currency ||
+    typeof payment.status !== "string" ||
+    !payment.status ||
+    typeof payment.order_id !== "string" ||
+    !payment.order_id
+  ) {
+    console.error("Razorpay payment capture returned invalid fields:", {
+      status: payment?.status,
+      currency: payment?.currency,
+      amountType: typeof payment?.amount,
+    });
+    throw new Error("Payment provider error");
+  }
+
+  return {
+    amount: Number(payment.amount),
+    currency: payment.currency,
+    status: payment.status,
+    order_id: payment.order_id,
+  };
+}
+
+// Capture only after the authorized amount/order/currency match expectations,
+// then poll until Razorpay reports the payment as captured.
+export async function fetchRazorpayPaymentCaptured(
+  paymentId: string,
+  expectedPaise: number,
+  expectedOrderId: string,
+): Promise<RazorpayPayment> {
+  let payment = await fetchRazorpayPayment(paymentId);
+
+  if (payment.status === "authorized") {
+    if (
+      Number(payment.amount) !== expectedPaise ||
+      payment.currency !== "INR" ||
+      payment.order_id !== expectedOrderId
+    ) {
+      console.error("Authorized Razorpay payment mismatch, not capturing:", {
+        expectedPaise,
+        amount: payment.amount,
+        currency: payment.currency,
+        paymentOrderId: payment.order_id,
+        expectedOrderId,
+      });
+      throw new Error("Payment provider error");
+    }
+    await captureRazorpayPayment(paymentId, Number(payment.amount));
+  }
+
+  let attempts = 0;
+  while (payment.status !== "captured" && attempts < 3) {
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    payment = await fetchRazorpayPayment(paymentId);
+    attempts += 1;
+  }
+
+  return payment;
 }
 
 export async function verifyRazorpaySignature(
