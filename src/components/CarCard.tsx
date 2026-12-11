@@ -9,8 +9,13 @@ export function CarCard({ car, category }: { car: Car; category?: string | undef
   const cart = useCart();
   const cartLine = cart.lines.find((line) => line.car_id === car.id);
   const inCart = !!cartLine;
-  const atLimit = (cartLine?.quantity ?? 0) >= car.quantity;
+  const atLimit = sold || (cartLine?.quantity ?? 0) >= car.quantity;
   const [justAdded, setJustAdded] = useState(false);
+  const [showImg, setShowImg] = useState(true);
+
+  useEffect(() => {
+    setShowImg(true);
+  }, [car.image_url]);
 
   useEffect(() => {
     if (!justAdded) return;
@@ -19,18 +24,18 @@ export function CarCard({ car, category }: { car: Car; category?: string | undef
   }, [justAdded]);
 
   function handleAdd() {
-    cart.add(car);
-    setJustAdded(true);
+    if (cart.add(car)) setJustAdded(true);
   }
 
   return (
     <article className="group flex flex-col overflow-hidden rounded-2xl border border-border bg-card transition hover:-translate-y-1 hover:border-primary">
       <div className="relative aspect-square overflow-hidden bg-secondary">
-        {car.image_url ? (
+        {car.image_url && showImg ? (
           <img
             src={car.image_url}
             alt={car.name}
             loading="lazy"
+            onError={() => setShowImg(false)}
             className="h-full w-full object-cover transition duration-500 group-hover:scale-105"
           />
         ) : (
@@ -64,7 +69,7 @@ export function CarCard({ car, category }: { car: Car; category?: string | undef
               >
                 <Minus className="h-3.5 w-3.5" />
               </button>
-              <span className="min-w-6 px-1 text-center text-xs font-semibold tabular-nums">{cartLine.quantity}</span>
+              <span aria-live="polite" className="min-w-6 px-1 text-center text-xs font-semibold tabular-nums">{cartLine.quantity}</span>
               <button
                 type="button"
                 aria-label={`Increase ${car.name} quantity`}

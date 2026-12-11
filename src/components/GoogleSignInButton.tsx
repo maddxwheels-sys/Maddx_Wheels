@@ -1,26 +1,45 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
 
-export function GoogleSignInButton() {
+export function GoogleSignInButton({ next }: { next?: "cart" | undefined }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const busyRef = useRef(false);
 
   async function signIn() {
+    if (busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     setError(null);
-    const { data, error: oauthError } = await supabase.auth.signInWithOAuth({
-      provider: "google",
-      options: {
-        redirectTo: `${window.location.origin}/account`,
-        queryParams: { prompt: "select_account" },
-      },
-    });
-    if (oauthError) {
-      setError(oauthError.message || "Google sign-in could not be started. Please try again.");
-      setBusy(false);
-      return;
+    let redirecting = false;
+    try {
+      const redirectTo = next === "cart" ? `${window.location.origin}/account?next=cart` : `${window.location.origin}/account`;
+      const { data, error: oauthError } = await supabase.auth.signInWithOAuth({
+        provider: "google",
+        options: {
+          redirectTo,
+          queryParams: { prompt: "select_account" },
+        },
+      });
+      if (oauthError) {
+        setError(oauthError.message || "Google sign-in could not be started. Please try again.");
+        return;
+      }
+      if (!data?.url) {
+        setError("Google sign-in could not be started. Please try again.");
+        return;
+      }
+      redirecting = true;
+      // If navigation never happens (blocked redirect / back-cache restore), re-enable.
+      setTimeout(() => { busyRef.current = false; setBusy(false); }, 5000);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Google sign-in could not be started. Please try again.");
+    } finally {
+      if (!redirecting) {
+        busyRef.current = false;
+        setBusy(false);
+      }
     }
-    if (!data?.url) setBusy(false);
   }
 
   return (

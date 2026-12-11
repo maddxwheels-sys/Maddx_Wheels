@@ -39,7 +39,6 @@ function NotFoundComponent() {
 }
 
 function ErrorComponent({ error, reset }: ErrorComponentProps) {
-  console.error(error);
   const router = useRouter();
 
   return (
@@ -124,15 +123,26 @@ function RootComponent() {
   const router = useRouter();
 
   useEffect(() => {
+    let timeoutId: ReturnType<typeof setTimeout> | undefined;
     const { data: subscription } = supabase.auth.onAuthStateChange((event, session) => {
       // Defer Supabase/React Query work until the auth callback has finished.
-      setTimeout(() => {
-        queryClient.setQueryData(["auth-session"], session);
+      if (timeoutId) clearTimeout(timeoutId);
+      timeoutId = setTimeout(() => {
+        if (event === "SIGNED_OUT") {
+          queryClient.cancelQueries();
+          queryClient.clear();
+          queryClient.setQueryData(["auth-session"], null);
+        } else {
+          queryClient.setQueryData(["auth-session"], session);
+        }
         router.invalidate();
         if (event === "SIGNED_IN" || event === "USER_UPDATED") queryClient.invalidateQueries();
       }, 0);
     });
-    return () => subscription.subscription.unsubscribe();
+    return () => {
+      if (timeoutId) clearTimeout(timeoutId);
+      subscription.subscription.unsubscribe();
+    };
   }, [queryClient, router]);
 
   return (

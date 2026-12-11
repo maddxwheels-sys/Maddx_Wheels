@@ -13,29 +13,58 @@ export async function createRazorpayOrder(amountPaise: number, receipt: string) 
   const { keyId, keySecret } = getRazorpayCredentials();
   const auth = btoa(`${keyId}:${keySecret}`);
 
-  const response = await fetch("https://api.razorpay.com/v1/orders", {
-    method: "POST",
-    headers: {
-      Authorization: `Basic ${auth}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
-      amount: amountPaise,
-      currency: "INR",
-      receipt,
-    }),
-  });
+  let response: Response;
+  try {
+    response = await fetch("https://api.razorpay.com/v1/orders", {
+      method: "POST",
+      headers: {
+        Authorization: `Basic ${auth}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        amount: amountPaise,
+        currency: "INR",
+        receipt,
+      }),
+      signal: AbortSignal.timeout(10000),
+    });
+  } catch (error) {
+    console.error("Razorpay order creation request failed:", error);
+    throw new Error("Payment provider error");
+  }
 
   if (!response.ok) {
     const errText = await response.text();
-    throw new Error(`Razorpay order creation failed (${response.status}): ${errText}`);
+    console.error(`Razorpay order creation failed (${response.status}): ${errText}`);
+    throw new Error("Payment provider error");
   }
 
-  const order = (await response.json()) as {
-    id: string;
-    amount: number;
-    currency: string;
-  };
+  let order: { id: string; amount: number; currency: string };
+  try {
+    order = (await response.json()) as { id: string; amount: number; currency: string };
+  } catch (error) {
+    console.error("Razorpay order creation returned invalid JSON:", error);
+    throw new Error("Payment provider error");
+  }
+
+  if (
+    !order ||
+    typeof order !== "object" ||
+    typeof order.id !== "string" ||
+    !order.id ||
+    typeof order.amount !== "number" ||
+    !Number.isFinite(order.amount) ||
+    order.amount !== amountPaise ||
+    typeof order.currency !== "string" ||
+    order.currency !== "INR"
+  ) {
+    console.error("Razorpay order creation returned invalid fields:", {
+      idType: typeof order?.id,
+      amount: order?.amount,
+      currency: order?.currency,
+    });
+    throw new Error("Payment provider error");
+  }
 
   return {
     keyId,
@@ -43,6 +72,103 @@ export async function createRazorpayOrder(amountPaise: number, receipt: string) 
     amount: order.amount,
     currency: order.currency,
   };
+}
+
+export type RazorpayPayment = {
+  amount: number | string;
+  currency: string;
+  status: string;
+  order_id: string;
+};
+
+export async function fetchRazorpayPayment(paymentId: string): Promise<RazorpayPayment> {
+  const { keyId, keySecret } = getRazorpayCredentials();
+  const auth = btoa(`${keyId}:${keySecret}`);
+
+  let response: Response;
+  try {
+    response = await fetch(
+      `https://api.razorpay.com/v1/payments/${encodeURIComponent(paymentId)}`,
+      {
+        method: "GET",
+        headers: { Authorization: `Basic ${auth}` },
+        signal: AbortSignal.timeout(10000),
+      },
+    );
+  } catch (error) {
+    console.error("Razorpay payment fetch request failed:", error);
+    throw new Error("Payment provider error");
+  }
+
+  if (!response.ok) {
+    const errText = await response.text();
+    console.error(`Razorpay payment fetch failed (${response.status}): ${errText}`);
+    throw new Error("Payment provider error");
+  }
+
+  let payment: RazorpayPayment;
+  try {
+    payment = (await response.json()) as RazorpayPayment;
+  } catch (error) {
+    console.error("Razorpay payment fetch returned invalid JSON:", error);
+    throw new Error("Payment provider error");
+  }
+
+  const amountValid =
+    (typeof payment?.amount === "number" && Number.isFinite(payment.amount)) ||
+    (typeof payment?.amount === "string" && /^\d+$/.test(payment.amount));
+  if (
+    !payment ||
+    typeof payment !== "object" ||
+    !amountValid ||
+    typeof payment.currency !== "string" ||
+    !payment.currency ||
+    typeof payment.status !== "string" ||
+    !payment.status ||
+    typeof payment.order_id !== "string" ||
+    !payment.order_id
+  ) {
+    console.error("Razorpay payment fetch returned invalid fields:", {
+      status: payment?.status,
+      currency: payment?.currency,
+      amountType: typeof payment?.amount,
+    });
+    throw new Error("Payment provider error");
+  }
+
+  return {
+    amount: Number(payment.amount),
+    currency: payment.currency,
+    status: payment.status,
+    order_id: payment.order_id,
+  };
+}
+
+export async function captureRazorpayPayment(paymentId: string, amountPaise: number): Promise<void> {
+  const { keyId, keySecret } = getRazorpayCredentials();
+  const auth = btoa(`${keyId}:${keySecret}`);
+
+  let response: Response;
+  try {
+    response = await fetch(
+      `https://api.razorpay.com/v1/payments/${encodeURIComponent(paymentId)}/capture`,
+      {
+        method: "POST",
+        headers: { Authorization: `Basic ${auth}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ amount: amountPaise, currency: "INR" }),
+        signal: AbortSignal.timeout(10000),
+      },
+    );
+  } catch (error) {
+    console.error("Razorpay payment capture request failed:", error);
+    throw new Error("Payment provider error");
+  }
+
+  if (!response.ok) {
+    const errText = await response.text();
+    console.error(`Razorpay payment capture failed (${response.status}): ${errText}`);
+    throw new Error("Payment provider error");
+  }
 }
 
 export async function verifyRazorpaySignature(

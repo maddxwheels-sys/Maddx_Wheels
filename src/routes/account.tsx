@@ -4,7 +4,7 @@ import { useState, type FormEvent } from "react";
 import { SiteHeader } from "@/components/SiteHeader";
 import { GoogleSignInButton } from "@/components/GoogleSignInButton";
 import { supabase } from "@/integrations/supabase/client";
-import { fetchOrders, isAdminEmail, isProfileComplete, profileSchema, sessionQuery } from "@/lib/commerce";
+import { fetchIsAdmin, fetchOrders, isProfileComplete, profileSchema, sessionQuery } from "@/lib/commerce";
 import { formatINR } from "@/lib/format";
 
 export const Route = createFileRoute("/account")({
@@ -45,11 +45,18 @@ function AccountPage() {
     queryFn: () => fetchOrders(user!.id),
     enabled: !!user,
   });
+  const adminRole = useQuery({ queryKey: ["is-admin", user?.id], queryFn: () => fetchIsAdmin(user!.id), enabled: !!user });
+  const [signOutError, setSignOutError] = useState<string | null>(null);
 
   async function signOut() {
+    setSignOutError(null);
+    const { error } = await supabase.auth.signOut();
+    if (error) {
+      setSignOutError(error.message || "Could not sign out. Please try again.");
+      return;
+    }
     await qc.cancelQueries();
     qc.clear();
-    await supabase.auth.signOut();
     await navigate({ to: "/account", search: {}, replace: true });
   }
 
@@ -57,12 +64,17 @@ function AccountPage() {
     <main className="min-h-screen bg-background text-foreground">
       <SiteHeader />
       <div className="mx-auto max-w-6xl px-4 py-8 sm:px-6 sm:py-12">
-        {session.isLoading ? <p className="text-muted-foreground">Loading your account…</p> : !user ? (
+        {session.isLoading ? <p className="text-muted-foreground">Loading your account…</p> : session.isError ? (
+          <section className="mx-auto max-w-md rounded-3xl border border-border bg-card p-6 sm:p-8">
+            <p role="alert" className="text-sm text-destructive">Could not load your session. Please retry.</p>
+            <button onClick={() => session.refetch()} className="mt-4 rounded-full border border-border px-4 py-2 text-sm hover:border-primary">Retry</button>
+          </section>
+        ) : !user ? (
           <section className="mx-auto max-w-md rounded-3xl border border-border bg-card p-6 sm:p-8">
             <p className="text-xs font-semibold uppercase tracking-[0.25em] text-primary">Your Maddx garage</p>
             <h1 className="mt-2 font-display text-4xl">Sign in to order</h1>
             <p className="mb-6 mt-3 text-sm leading-6 text-muted-foreground">Use your Google account, then add your delivery details. You can track every order here.</p>
-            <GoogleSignInButton />
+            <GoogleSignInButton next={next} />
           </section>
         ) : (
           <>
@@ -73,7 +85,7 @@ function AccountPage() {
                 <p className="mt-2 truncate text-sm text-muted-foreground">{user.email}</p>
               </div>
               <div className="flex flex-wrap gap-2">
-                {isAdminEmail(user.email) && (
+                {adminRole.data === true && (
                   <Link to="/admin" className="rounded-full bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground hover:opacity-90">
                     Open Dashboard
                   </Link>
@@ -81,12 +93,18 @@ function AccountPage() {
                 <button onClick={signOut} className="rounded-full border border-border px-4 py-2 text-sm hover:border-primary">Sign out</button>
               </div>
             </div>
+            {signOutError && <p role="alert" className="mt-3 text-sm text-destructive">{signOutError}</p>}
             <div className="mt-8 grid items-start gap-6 lg:grid-cols-[400px_minmax(0,1fr)]">
               <section className="rounded-2xl border border-border bg-card p-5 sm:p-6">
                 <h2 className="font-display text-2xl">Delivery details</h2>
                 <p className="mt-1 text-sm text-muted-foreground">Required before placing an order. Only you and the shop owner can see these.</p>
-                {profile.isLoading ? <p className="mt-5 text-sm text-muted-foreground">Loading details…</p> : (
-                  <ProfileForm key={profile.data?.updated_at ?? "new"} userId={user.id} email={user.email ?? ""} profile={profile.data ?? null} onSaved={() => {
+                {profile.isLoading ? <p className="mt-5 text-sm text-muted-foreground">Loading details…</p> : profile.isError ? (
+                  <div className="mt-5 space-y-3">
+                    <p role="alert" className="text-sm text-destructive">Could not load your delivery details{profile.error?.message ? `: ${profile.error.message}` : ""}. Please try again.</p>
+                    <button type="button" onClick={() => profile.refetch()} className="rounded-full border border-border px-4 py-2 text-sm hover:border-primary">Retry</button>
+                  </div>
+                ) : (
+                  <ProfileForm key={user.id} userId={user.id} email={user.email ?? ""} profile={profile.data ?? null} onSaved={() => {
                     qc.invalidateQueries({ queryKey: ["profile", user.id] });
                   }} />
                 )}
@@ -96,7 +114,12 @@ function AccountPage() {
               </section>
               <section className="min-w-0">
                 <h2 className="font-display text-3xl">My orders</h2>
-                {orders.isLoading ? <p className="mt-4 text-muted-foreground">Loading orders…</p> : !orders.data?.length ? (
+                {orders.isLoading ? <p className="mt-4 text-muted-foreground">Loading orders…</p> : orders.isError ? (
+                  <div className="mt-4 space-y-3 rounded-2xl border border-dashed border-border p-8 text-center">
+                    <p role="alert" className="text-sm text-destructive">Could not load your orders{orders.error?.message ? `: ${orders.error.message}` : ""}. Please try again.</p>
+                    <button type="button" onClick={() => orders.refetch()} className="rounded-full border border-border px-4 py-2 text-sm hover:border-primary">Retry</button>
+                  </div>
+                ) : !orders.data?.length ? (
                   <div className="mt-4 rounded-2xl border border-dashed border-border p-8 text-center">
                     <p className="text-muted-foreground">No orders yet. Your next collectible is waiting.</p>
                     <Link to="/" hash="cars" search={{}} className="mt-4 inline-block rounded-full bg-primary px-5 py-2 text-sm font-semibold text-primary-foreground">Shop cars</Link>
@@ -130,15 +153,21 @@ function ProfileForm({ userId, email, profile, onSaved }: { userId: string; emai
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (busy) return;
     const form = new FormData(event.currentTarget);
     const parsed = profileSchema.safeParse(Object.fromEntries(form.entries()));
     if (!parsed.success) { setMessage(parsed.error.issues[0]?.message ?? "Check your details"); return; }
     setBusy(true); setMessage(null);
-    const { error } = await supabase.from("profiles").upsert({ id: userId, email, ...parsed.data, updated_at: new Date().toISOString() });
-    setBusy(false);
-    if (error) { setMessage(error.message); return; }
-    setMessage("Delivery details saved ✓");
-    onSaved();
+    try {
+      const { error } = await supabase.from("profiles").upsert({ id: userId, email, ...parsed.data, updated_at: new Date().toISOString() });
+      if (error) { setMessage(error.message); return; }
+      setMessage("Delivery details saved ✓");
+      onSaved();
+    } catch {
+      setMessage("Could not save. Please try again.");
+    } finally {
+      setBusy(false);
+    }
   }
 
   return (

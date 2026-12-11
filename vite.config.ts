@@ -6,6 +6,9 @@ import tsConfigPaths from "vite-tsconfig-paths";
 import { nitro } from "nitro/vite";
 
 export default defineConfig(({ command }) => ({
+  build: {
+    sourcemap: false,
+  },
   server: {
     host: "::",
     port: 8080,

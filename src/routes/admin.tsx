@@ -7,7 +7,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { carsQuery, categoriesQuery, settingsQuery, uploadMedia, STOCK_OPTIONS } from "@/lib/shop";
 import { formatINR } from "@/lib/format";
 import { SiteHeader } from "@/components/SiteHeader";
-import { ADMIN_EMAIL, adminProfilesQuery, fetchOrders, isAdminEmail, ORDER_STATUSES } from "@/lib/commerce";
+import { ADMIN_EMAIL, adminProfilesQuery, fetchOrders, isAdminEmail, isProfileComplete, ORDER_STATUSES } from "@/lib/commerce";
 
 export const Route = createFileRoute("/admin")({
   head: () => ({ meta: [
@@ -26,25 +26,55 @@ const input = "w-full rounded-lg border border-input bg-background px-3 py-2 tex
 const btn = "rounded-full bg-primary px-5 py-2 text-sm font-semibold text-primary-foreground hover:opacity-90 disabled:opacity-50";
 
 function AdminPage() {
+  const qc = useQueryClient();
   const [user, setUser] = useState<User | null>(null);
   const [ready, setReady] = useState(false);
   const [isAdmin, setIsAdmin] = useState<boolean | null>(null);
+  const [roleError, setRoleError] = useState<string | null>(null);
+  const [roleRetry, setRoleRetry] = useState(0);
+
+  async function signOutAll() {
+    await qc.cancelQueries();
+    qc.clear();
+    const { error } = await supabase.auth.signOut();
+    if (error) alert(error.message);
+  }
 
   useEffect(() => {
-    const { data: sub } = supabase.auth.onAuthStateChange((_e, s) => setUser(s?.user ?? null));
-    supabase.auth.getUser().then(({ data }) => { setUser(data.user); setReady(true); });
-    return () => sub.subscription.unsubscribe();
+    let cancelled = false;
+    const { data: sub } = supabase.auth.onAuthStateChange((_e, s) => {
+      if (!cancelled) setUser(s?.user ?? null);
+    });
+    supabase.auth.getUser().then(({ data }) => { if (!cancelled) setUser(data.user); }).catch(() => {}).finally(() => setReady(true));
+    return () => { cancelled = true; sub.subscription.unsubscribe(); };
   }, []);
 
   useEffect(() => {
-    if (!user) { setIsAdmin(null); return; }
+    setIsAdmin(null);
+    setRoleError(null);
+    if (!user) return;
     if (!isAdminEmail(user.email)) {
       setIsAdmin(false);
       return;
     }
-    supabase.from("user_roles").select("role").eq("user_id", user.id).eq("role", "admin").maybeSingle()
-      .then(({ data }) => setIsAdmin(!!data));
-  }, [user]);
+    let cancelled = false;
+    Promise.resolve(supabase.from("user_roles").select("role").eq("user_id", user.id).eq("role", "admin").maybeSingle())
+      .then(({ data, error }) => {
+        if (cancelled) return;
+        if (error) {
+          setRoleError(error.message);
+          setIsAdmin(false);
+          return;
+        }
+        setIsAdmin(!!data);
+      })
+      .catch((err) => {
+        if (cancelled) return;
+        setRoleError(err instanceof Error ? err.message : "Could not check access");
+        setIsAdmin(false);
+      });
+    return () => { cancelled = true; };
+  }, [user?.id, user?.email, roleRetry]);
 
   return (
     <main className="min-h-screen bg-background text-foreground">
@@ -55,10 +85,15 @@ function AdminPage() {
           : isAdmin === null ? <p className="text-muted-foreground">Checking access…</p>
           : !isAdmin ? (
             <div className="rounded-2xl border border-border p-6">
-              <p>This account ({user.email}) is not the shop owner account.</p>
-              <button className={`${btn} mt-4`} onClick={() => supabase.auth.signOut()}>Sign out</button>
+              {roleError ? (
+                <>
+                  <p>Could not check access: {roleError}</p>
+                  <button className={`${btn} mt-4`} onClick={() => { setRoleError(null); setIsAdmin(null); setRoleRetry((c) => c + 1); }}>Retry</button>
+                </>
+              ) : <p>This account ({user.email}) is not the shop owner account.</p>}
+              <button className={`${btn} mt-4`} onClick={signOutAll}>Sign out</button>
             </div>
-          ) : <Dashboard email={user.email ?? ""} />}
+          ) : <Dashboard email={user.email ?? ""} onSignOut={signOutAll} />}
       </div>
     </main>
   );
@@ -184,7 +219,7 @@ function AuthForm() {
   );
 }
 
-function Dashboard({ email }: { email: string }) {
+function Dashboard({ email, onSignOut }: { email: string; onSignOut: () => void | Promise<void> }) {
   const [tab, setTab] = useState<"cars" | "orders" | "customers" | "categories" | "video">("cars");
   return (
     <div>
@@ -193,7 +228,7 @@ function Dashboard({ email }: { email: string }) {
           <h1 className="font-display text-4xl">Shop dashboard</h1>
           <p className="truncate text-sm text-muted-foreground">{email}</p>
         </div>
-        <button className="rounded-full border border-border px-4 py-2 text-sm hover:border-primary" onClick={() => supabase.auth.signOut()}>Sign out</button>
+        <button className="rounded-full border border-border px-4 py-2 text-sm hover:border-primary" onClick={onSignOut}>Sign out</button>
       </div>
       <div className="mt-6 flex gap-2 overflow-x-auto">
         {(["cars", "orders", "customers", "categories", "video"] as const).map((t) => (
@@ -224,7 +259,17 @@ function CarsAdmin() {
   const cars = useQuery(carsQuery);
   const [msg, setMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [pendingIds, setPendingIds] = useState<ReadonlySet<string>>(new Set());
   const [filter, setFilter] = useState("");
+
+  function markPending(id: string, on: boolean) {
+    setPendingIds((prev) => {
+      const next = new Set(prev);
+      if (on) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  }
 
   async function add(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
@@ -250,15 +295,44 @@ function CarsAdmin() {
   }
 
   async function update(id: string, patch: { stock?: string; price?: number; quantity?: number }) {
-    const { error } = await supabase.from("cars").update(patch).eq("id", id);
-    if (error) alert(error.message);
-    qc.invalidateQueries({ queryKey: carsQuery.queryKey });
+    markPending(id, true);
+    try {
+      const { data, error } = await supabase.from("cars").update(patch).eq("id", id).select("id");
+      if (error) alert(error.message);
+      else if (!data?.length) setMsg("Car not found or no permission — refresh");
+    } finally {
+      markPending(id, false);
+      qc.invalidateQueries({ queryKey: carsQuery.queryKey });
+    }
   }
   async function remove(id: string) {
     if (!confirm("Delete this car?")) return;
-    const { error } = await supabase.from("cars").delete().eq("id", id);
-    if (error) alert(error.message);
-    qc.invalidateQueries({ queryKey: carsQuery.queryKey });
+    markPending(id, true);
+    try {
+      const { data, error } = await supabase.from("cars").delete().eq("id", id).select("id");
+      if (error) alert(error.message);
+      else if (!data?.length) setMsg("Car not found or no permission — refresh");
+    } finally {
+      markPending(id, false);
+      qc.invalidateQueries({ queryKey: carsQuery.queryKey });
+    }
+  }
+  function onPriceClick(id: string, price: number) {
+    const v = prompt("New price (₹)", String(price));
+    if (v === null) return;
+    if (!v.trim()) { alert("Enter a valid price"); return; }
+    const n = Number(v);
+    if (!Number.isFinite(n) || n < 0 || n > 10000000) { alert("Enter a valid price"); return; }
+    update(id, { price: n });
+  }
+  function onQtyClick(id: string, quantity: number) {
+    const v = prompt("New quantity (0 deletes the car)", String(quantity));
+    if (v === null) return;
+    if (!v.trim()) { alert("Enter a valid quantity"); return; }
+    const n = Number(v);
+    if (!Number.isInteger(n) || n < 0 || n > 10000) { alert("Enter a valid quantity"); return; }
+    if (n === 0) remove(id);
+    else update(id, { quantity: n });
   }
 
   const list = (cars.data ?? []).filter((c) => !filter || c.category_id === filter);
@@ -267,24 +341,24 @@ function CarsAdmin() {
     <div className="grid gap-6 lg:grid-cols-[360px_minmax(0,1fr)]">
       <form onSubmit={add} className="space-y-3 rounded-2xl border border-border bg-card p-5 lg:sticky lg:top-24 lg:self-start">
         <h2 className="font-display text-2xl">Add a car</h2>
-        <input name="name" placeholder="Car name" className={input} required />
-        <select name="category_id" className={input} required defaultValue="">
+        <input name="name" placeholder="Car name" className={input} required disabled={cats.isError} />
+        <select name="category_id" className={input} required defaultValue="" disabled={cats.isError}>
           <option value="" disabled>Category</option>
           {(cats.data ?? []).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
         </select>
         <div className="grid grid-cols-3 gap-3">
-          <input name="price" type="number" min="0" step="1" placeholder="Price (₹)" className={input} required />
-          <input name="quantity" type="number" min="1" step="1" placeholder="Qty" defaultValue="1" className={input} required />
-          <select name="stock" className={input} defaultValue="In stock">
+          <input name="price" type="number" min="0" step="1" placeholder="Price (₹)" className={input} required disabled={cats.isError} />
+          <input name="quantity" type="number" min="1" step="1" placeholder="Qty" defaultValue="1" className={input} required disabled={cats.isError} />
+          <select name="stock" className={input} defaultValue="In stock" disabled={cats.isError}>
             {STOCK_OPTIONS.map((s) => <option key={s}>{s}</option>)}
           </select>
         </div>
-        <textarea name="description" rows={3} placeholder="Short description (optional)" className={input} />
+        <textarea name="description" rows={3} placeholder="Short description (optional)" className={input} disabled={cats.isError} />
         <label className="block text-sm text-muted-foreground">Photo
-          <input name="image" type="file" accept="image/*" className="mt-1 block w-full text-sm file:mr-3 file:rounded-full file:border-0 file:bg-secondary file:px-3 file:py-1.5 file:text-foreground" />
+          <input name="image" type="file" accept="image/*" className="mt-1 block w-full text-sm file:mr-3 file:rounded-full file:border-0 file:bg-secondary file:px-3 file:py-1.5 file:text-foreground" disabled={cats.isError} />
         </label>
         {msg && <p className="text-sm text-primary">{msg}</p>}
-        <button disabled={busy} className={`${btn} w-full`}>{busy ? "Uploading…" : "Add car"}</button>
+        <button disabled={busy || cats.isError} className={`${btn} w-full`}>{busy ? "Uploading…" : "Add car"}</button>
       </form>
 
       <div className="min-w-0">
@@ -295,6 +369,12 @@ function CarsAdmin() {
             {(cats.data ?? []).map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}
           </select>
         </div>
+        {(cars.isError || cats.isError) && (
+          <div className="mt-4 rounded-xl border border-destructive/40 p-4 text-sm">
+            <p>{(cars.error as Error | null)?.message ?? (cats.error as Error | null)?.message ?? "Could not load cars."}</p>
+            <button onClick={() => { void cars.refetch(); void cats.refetch(); }} className={`${btn} mt-3`}>Retry</button>
+          </div>
+        )}
         <ul className="mt-4 space-y-3">
           {list.map((c) => (
             <li key={c.id} className="grid grid-cols-[64px_minmax(0,1fr)] gap-3 rounded-xl border border-border bg-card p-3 sm:grid-cols-[64px_minmax(0,1fr)_auto] sm:items-center">
@@ -304,16 +384,16 @@ function CarsAdmin() {
                 <p className="text-xs text-muted-foreground">{cats.data?.find((x) => x.id === c.category_id)?.name ?? "No category"} · {formatINR(c.price)} · Qty: {c.quantity}</p>
               </div>
               <div className="col-span-2 flex flex-wrap items-center gap-2 sm:col-span-1">
-                <select value={c.stock} onChange={(e) => update(c.id, { stock: e.target.value })} className={`${input} w-auto py-1`}>
+                <select value={c.stock} disabled={pendingIds.has(c.id)} onChange={(e) => update(c.id, { stock: e.target.value })} className={`${input} w-auto py-1`}>
                   {STOCK_OPTIONS.map((s) => <option key={s}>{s}</option>)}
                 </select>
-                <button onClick={() => { const v = prompt("New price (₹)", String(c.price)); if (v !== null && !isNaN(Number(v)) && Number(v) >= 0) update(c.id, { price: Number(v) }); }} className="rounded-full border border-border px-3 py-1 text-xs hover:border-primary">Price</button>
-                <button onClick={() => { const v = prompt("New quantity (0 deletes the car)", String(c.quantity)); if (v !== null && Number.isInteger(Number(v)) && Number(v) >= 0) { if (Number(v) === 0) remove(c.id); else update(c.id, { quantity: Number(v) }); } }} className="rounded-full border border-border px-3 py-1 text-xs hover:border-primary">Qty</button>
-                <button onClick={() => remove(c.id)} className="rounded-full border border-border px-3 py-1 text-xs text-destructive hover:border-destructive">Delete</button>
+                <button disabled={pendingIds.has(c.id)} onClick={() => onPriceClick(c.id, c.price)} className="rounded-full border border-border px-3 py-1 text-xs hover:border-primary disabled:opacity-50">Price</button>
+                <button disabled={pendingIds.has(c.id)} onClick={() => onQtyClick(c.id, c.quantity)} className="rounded-full border border-border px-3 py-1 text-xs hover:border-primary disabled:opacity-50">Qty</button>
+                <button disabled={pendingIds.has(c.id)} onClick={() => remove(c.id)} className="rounded-full border border-border px-3 py-1 text-xs text-destructive hover:border-destructive disabled:opacity-50">Delete</button>
               </div>
             </li>
           ))}
-          {list.length === 0 && <li className="rounded-xl border border-dashed border-border p-6 text-center text-sm text-muted-foreground">No cars yet. Add your first one.</li>}
+          {cars.isSuccess && !cars.isError && !cats.isError && list.length === 0 && <li className="rounded-xl border border-dashed border-border p-6 text-center text-sm text-muted-foreground">No cars yet. Add your first one.</li>}
         </ul>
       </div>
     </div>
@@ -329,6 +409,7 @@ function CategoriesAdmin() {
 
   async function add(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
+    if (cats.isError) { setMsg("Could not load categories — retry loading first"); return; }
     const form = e.currentTarget;
     const f = new FormData(form);
     const name = z.string().trim().min(1).max(60).safeParse(f.get("name"));
@@ -345,15 +426,17 @@ function CategoriesAdmin() {
   async function setImage(id: string, file: File) {
     try {
       const image_url = await uploadMedia(file, "categories");
-      const { error } = await supabase.from("categories").update({ image_url }).eq("id", id);
+      const { data, error } = await supabase.from("categories").update({ image_url }).eq("id", id).select("id");
       if (error) throw error;
+      if (!data?.length) { setMsg("Category not found or no permission — refresh"); refresh(); return; }
       refresh();
     } catch (err) { alert(err instanceof Error ? err.message : "Upload failed"); }
   }
   async function remove(id: string) {
     if (!confirm("Delete this category? Cars in it will stay but lose their category.")) return;
-    const { error } = await supabase.from("categories").delete().eq("id", id);
+    const { data, error } = await supabase.from("categories").delete().eq("id", id).select("id");
     if (error) alert(error.message);
+    else if (!data?.length) setMsg("Category not found or no permission — refresh");
     refresh(); qc.invalidateQueries({ queryKey: carsQuery.queryKey });
   }
 
@@ -361,13 +444,20 @@ function CategoriesAdmin() {
     <div className="grid gap-6 lg:grid-cols-[360px_minmax(0,1fr)]">
       <form onSubmit={add} className="space-y-3 rounded-2xl border border-border bg-card p-5 lg:self-start">
         <h2 className="font-display text-2xl">Add a category</h2>
-        <input name="name" placeholder="e.g. Majorette" className={input} />
+        <input name="name" placeholder="e.g. Majorette" className={input} required disabled={cats.isError} />
         <label className="block text-sm text-muted-foreground">Cover photo
-          <input name="image" type="file" accept="image/*" className="mt-1 block w-full text-sm file:mr-3 file:rounded-full file:border-0 file:bg-secondary file:px-3 file:py-1.5 file:text-foreground" />
+          <input name="image" type="file" accept="image/*" disabled={cats.isError} className="mt-1 block w-full text-sm file:mr-3 file:rounded-full file:border-0 file:bg-secondary file:px-3 file:py-1.5 file:text-foreground" />
         </label>
         {msg && <p className="text-sm text-primary">{msg}</p>}
-        <button disabled={busy} className={`${btn} w-full`}>{busy ? "Saving…" : "Add category"}</button>
+        <button disabled={busy || cats.isError} className={`${btn} w-full`}>{busy ? "Saving…" : "Add category"}</button>
       </form>
+      <div className="min-w-0">
+        {cats.isError && (
+          <div className="mb-4 rounded-xl border border-destructive/40 p-4 text-sm">
+            <p>{(cats.error as Error | null)?.message ?? "Could not load categories."}</p>
+            <button onClick={() => { void cats.refetch(); }} className={`${btn} mt-3`}>Retry</button>
+          </div>
+        )}
       <ul className="grid gap-3 sm:grid-cols-2">
         {(cats.data ?? []).map((c) => (
           <li key={c.id} className="overflow-hidden rounded-xl border border-border bg-card">
@@ -378,13 +468,15 @@ function CategoriesAdmin() {
             <div className="flex items-center justify-between gap-2 p-3">
               <label className="cursor-pointer rounded-full border border-border px-3 py-1 text-xs hover:border-primary">
                 {c.image_url ? "Change photo" : "Add photo"}
-                <input type="file" accept="image/*" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; if (f) setImage(c.id, f); }} />
+                <input type="file" accept="image/*" className="hidden" onChange={(e) => { const f = e.target.files?.[0]; if (f) setImage(c.id, f); e.target.value = ""; }} />
               </label>
               <button onClick={() => remove(c.id)} className="rounded-full border border-border px-3 py-1 text-xs text-destructive hover:border-destructive">Delete</button>
             </div>
           </li>
         ))}
+        {cats.isSuccess && !cats.isError && !cats.data?.length && <li className="rounded-xl border border-dashed border-border p-6 text-center text-sm text-muted-foreground sm:col-span-2">No categories yet. Add your first one.</li>}
       </ul>
+      </div>
     </div>
   );
 }
@@ -396,19 +488,28 @@ function VideoAdmin() {
   const [msg, setMsg] = useState<string | null>(null);
 
   async function upload(file: File) {
+    if (!["video/mp4", "video/webm", "video/quicktime"].includes(file.type)) { setMsg("Please choose an MP4, WebM or QuickTime video file"); return; }
     if (file.size > 50 * 1024 * 1024) { setMsg("Video must be under 50 MB"); return; }
     setBusy(true); setMsg(null);
     try {
       const url = await uploadMedia(file, "video");
-      const { error } = await supabase.from("site_settings").update({ hero_video_url: url, updated_at: new Date().toISOString() }).eq("id", 1);
+      const { data, error } = await supabase.from("site_settings").update({ hero_video_url: url, updated_at: new Date().toISOString() }).eq("id", 1).select("id");
       if (error) throw error;
+      if (!data?.length) { setMsg("Video not found or no permission — refresh"); return; }
       qc.invalidateQueries({ queryKey: settingsQuery.queryKey });
       setMsg("Homepage video updated ✓");
     } catch (err) { setMsg(err instanceof Error ? err.message : "Upload failed"); } finally { setBusy(false); }
   }
   async function clear() {
-    await supabase.from("site_settings").update({ hero_video_url: null }).eq("id", 1);
-    qc.invalidateQueries({ queryKey: settingsQuery.queryKey });
+    if (!confirm("Remove homepage video?")) return;
+    setBusy(true); setMsg(null);
+    try {
+      const { data, error } = await supabase.from("site_settings").update({ hero_video_url: null }).eq("id", 1).select("id");
+      if (error) { setMsg(error.message); return; }
+      if (!data?.length) { setMsg("Video not found or no permission — refresh"); return; }
+      qc.invalidateQueries({ queryKey: settingsQuery.queryKey });
+      setMsg("Video removed");
+    } catch (err) { setMsg(err instanceof Error ? err.message : "Could not remove video"); } finally { setBusy(false); }
   }
 
   const url = settings.data?.hero_video_url;
@@ -416,13 +517,18 @@ function VideoAdmin() {
     <div className="max-w-2xl space-y-4 rounded-2xl border border-border bg-card p-5">
       <h2 className="font-display text-2xl">Homepage video</h2>
       <p className="text-sm text-muted-foreground">This plays silently on a loop at the top of the homepage. Use an MP4 under 50 MB; a short 10–30 second clip works best.</p>
-      {url ? <video src={url} controls muted className="aspect-video w-full rounded-xl bg-background object-cover" /> : <p className="rounded-xl border border-dashed border-border p-8 text-center text-sm text-muted-foreground">No video yet</p>}
+      {settings.isError ? (
+        <div className="rounded-xl border border-destructive/40 p-4 text-sm" role="alert">
+          <p>Could not load the current video: {(settings.error as Error | null)?.message ?? "Unknown error"}</p>
+          <button onClick={() => { void settings.refetch(); }} className={`${btn} mt-3`}>Retry</button>
+        </div>
+      ) : url ? <video src={url} controls muted className="aspect-video w-full rounded-xl bg-background object-cover" /> : <p className="rounded-xl border border-dashed border-border p-8 text-center text-sm text-muted-foreground">No video yet</p>}
       <div className="flex flex-wrap gap-3">
         <label className={`${btn} cursor-pointer`}>
           {busy ? "Uploading…" : url ? "Replace video" : "Upload video"}
-          <input type="file" accept="video/mp4,video/webm,video/quicktime" className="hidden" disabled={busy} onChange={(e) => { const f = e.target.files?.[0]; if (f) upload(f); }} />
+          <input type="file" accept="video/mp4,video/webm,video/quicktime" className="hidden" disabled={busy || settings.isError} onChange={(e) => { const f = e.target.files?.[0]; if (f) upload(f); e.target.value = ""; }} />
         </label>
-        {url && <button onClick={clear} className="rounded-full border border-border px-4 py-2 text-sm hover:border-primary">Remove</button>}
+        {url && <button onClick={clear} disabled={busy || settings.isError} className="rounded-full border border-border px-4 py-2 text-sm hover:border-primary disabled:opacity-50">Remove</button>}
       </div>
       {msg && <p className="text-sm text-primary">{msg}</p>}
     </div>
@@ -433,11 +539,19 @@ function OrdersAdmin() {
   const qc = useQueryClient();
   const orders = useQuery({ queryKey: ["admin-orders"], queryFn: () => fetchOrders() });
   const profiles = useQuery(adminProfilesQuery);
+  const [pendingId, setPendingId] = useState<string | null>(null);
 
   async function updateStatus(id: string, status: string) {
-    const { error } = await supabase.from("orders").update({ status, updated_at: new Date().toISOString() }).eq("id", id);
-    if (error) { alert(error.message); return; }
-    qc.invalidateQueries({ queryKey: ["admin-orders"] });
+    if (!(ORDER_STATUSES as readonly string[]).includes(status)) { alert("Invalid order status"); return; }
+    setPendingId(id);
+    try {
+      const { data, error } = await supabase.from("orders").update({ status, updated_at: new Date().toISOString() }).eq("id", id).select("id");
+      if (error) { alert(error.message); return; }
+      if (!data?.length) { alert("Order not found or no permission — refresh"); return; }
+    } finally {
+      setPendingId(null);
+      qc.invalidateQueries({ queryKey: ["admin-orders"] });
+    }
   }
 
   return (
@@ -446,7 +560,12 @@ function OrdersAdmin() {
         <div><h2 className="font-display text-3xl">Customer orders</h2><p className="mt-1 text-sm text-muted-foreground">Contact customers and update each order as it moves towards delivery.</p></div>
         <span className="rounded-full bg-secondary px-3 py-1 text-sm">{orders.data?.length ?? 0} orders</span>
       </div>
-      {orders.isLoading ? <p className="mt-6 text-muted-foreground">Loading orders…</p> : !orders.data?.length ? (
+      {(orders.isError || profiles.isError) ? (
+        <div className="mt-6 rounded-2xl border border-destructive/40 p-6 text-sm">
+          <p>{(orders.error as Error | null)?.message ?? (profiles.error as Error | null)?.message ?? "Could not load orders."}</p>
+          <button onClick={() => { void orders.refetch(); void profiles.refetch(); }} className={`${btn} mt-3`}>Retry</button>
+        </div>
+      ) : orders.isLoading ? <p className="mt-6 text-muted-foreground">Loading orders…</p> : !orders.data?.length ? (
         <p className="mt-6 rounded-2xl border border-dashed border-border p-10 text-center text-muted-foreground">No customer orders yet.</p>
       ) : (
         <div className="mt-6 space-y-4">{orders.data.map((order) => {
@@ -460,7 +579,7 @@ function OrdersAdmin() {
               <div className="mt-4 grid gap-4 md:grid-cols-2">
                 <div className="rounded-xl bg-secondary p-4 text-sm">
                   <p className="font-semibold">{order.full_name}</p>
-                  <a href={`tel:${order.phone}`} className="mt-1 block text-primary">{order.phone}</a>
+                  <a href={`tel:${order.phone.replace(/[^+\d]/g,"")}`} className="mt-1 block text-primary">{order.phone}</a>
                   {email && <p className="mt-1 break-all text-xs text-muted-foreground">{email}</p>}
                   <p className="mt-3 leading-6 text-muted-foreground">{order.address}<br />{order.city}, {order.state} — {order.postal_code}</p>
                 </div>
@@ -470,7 +589,7 @@ function OrdersAdmin() {
                 </div>
               </div>
               <label className="mt-4 flex flex-wrap items-center gap-3 text-sm">Order status
-                <select value={order.status} onChange={(event) => updateStatus(order.id, event.target.value)} className={`${input} w-auto`}>
+                <select value={order.status} disabled={pendingId === order.id} onChange={(event) => updateStatus(order.id, event.target.value)} className={`${input} w-auto`}>
                   {ORDER_STATUSES.map((status) => <option key={status}>{status}</option>)}
                 </select>
               </label>
@@ -490,22 +609,30 @@ function CustomersAdmin() {
         <div><h2 className="font-display text-3xl">Registered customers</h2><p className="mt-1 text-sm text-muted-foreground">Everyone who has signed in, including customers who have not ordered yet.</p></div>
         <span className="rounded-full bg-secondary px-3 py-1 text-sm">{profiles.data?.length ?? 0} customers</span>
       </div>
-      {profiles.isLoading ? <p className="mt-6 text-muted-foreground">Loading customers…</p> : !profiles.data?.length ? (
+      {profiles.isError ? (
+        <div className="mt-6 rounded-2xl border border-destructive/40 p-6 text-sm">
+          <p>{(profiles.error as Error | null)?.message ?? "Could not load customers."}</p>
+          <button onClick={() => { void profiles.refetch(); }} className={`${btn} mt-3`}>Retry</button>
+        </div>
+      ) : profiles.isLoading ? <p className="mt-6 text-muted-foreground">Loading customers…</p> : !profiles.data?.length ? (
         <p className="mt-6 rounded-2xl border border-dashed border-border p-10 text-center text-muted-foreground">No registered customers yet.</p>
       ) : (
-        <div className="mt-6 grid gap-3 md:grid-cols-2">{profiles.data.map((profile) => (
+        <div className="mt-6 grid gap-3 md:grid-cols-2">{profiles.data.map((profile) => {
+          const complete = isProfileComplete(profile);
+          return (
           <article key={profile.id} className="rounded-2xl border border-border bg-card p-4">
             <div className="flex items-start justify-between gap-3">
               <div className="min-w-0"><h3 className="truncate font-semibold">{profile.full_name || "Details not completed"}</h3><p className="truncate text-xs text-muted-foreground">{profile.email}</p></div>
-              <span className={`shrink-0 rounded-full px-2.5 py-1 text-[10px] font-semibold ${profile.full_name && profile.phone && profile.address ? "bg-primary text-primary-foreground" : "bg-secondary text-muted-foreground"}`}>{profile.full_name && profile.phone && profile.address ? "Details saved" : "Signed in"}</span>
+              <span className={`shrink-0 rounded-full px-2.5 py-1 text-[10px] font-semibold ${complete ? "bg-primary text-primary-foreground" : "bg-secondary text-muted-foreground"}`}>{complete ? "Details saved" : "Signed in"}</span>
             </div>
             <div className="mt-3 text-sm">
-              {profile.phone ? <a href={`tel:${profile.phone}`} className="text-primary">{profile.phone}</a> : <p className="text-muted-foreground">No phone saved</p>}
+              {profile.phone ? <a href={`tel:${profile.phone.replace(/[^+\d]/g,"")}`} className="text-primary">{profile.phone}</a> : <p className="text-muted-foreground">No phone saved</p>}
               <p className="mt-2 leading-6 text-muted-foreground">{profile.address ? <>{profile.address}<br />{profile.city}, {profile.state} — {profile.postal_code}</> : "No delivery address saved"}</p>
               <p className="mt-3 text-xs text-muted-foreground">Joined {new Date(profile.created_at).toLocaleDateString("en-IN")}</p>
             </div>
           </article>
-        ))}</div>
+          );
+        })}</div>
       )}
     </section>
   );

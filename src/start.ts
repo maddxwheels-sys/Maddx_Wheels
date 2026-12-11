@@ -3,6 +3,28 @@ import { createStart, createCsrfMiddleware, createMiddleware } from "@tanstack/r
 import { renderErrorPage } from "./lib/error-page";
 import { attachSupabaseAuth } from "@/integrations/supabase/auth-attacher";
 
+function applySecurityHeaders(headers: Headers) {
+  headers.set(
+    "Content-Security-Policy",
+    "default-src 'self'; script-src 'self' 'unsafe-inline' https://*.razorpay.com; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob: https:; media-src 'self' blob: https:; connect-src 'self' https://*.supabase.co https://*.razorpay.com https://fonts.googleapis.com https://fonts.gstatic.com; frame-src https://*.razorpay.com; object-src 'none'; base-uri 'self'; frame-ancestors 'self'; form-action 'self'",
+  );
+  headers.set("X-Content-Type-Options", "nosniff");
+  headers.set("Referrer-Policy", "strict-origin-when-cross-origin");
+  headers.set("X-Frame-Options", "SAMEORIGIN");
+  headers.set("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
+}
+
+const securityHeaders = createMiddleware().server(async ({ next }) => {
+  try {
+    const result = await next();
+    if (result.response?.headers) applySecurityHeaders(result.response.headers);
+    return result;
+  } catch (err) {
+    if (err instanceof Response) applySecurityHeaders(err.headers);
+    throw err;
+  }
+});
+
 const errorMiddleware = createMiddleware().server(async ({ next }) => {
   try {
     return await next();
@@ -30,5 +52,5 @@ const csrfMiddleware = createCsrfMiddleware({
 // attachSupabaseAuth forwards the browser's bearer token to requireSupabaseAuth server functions.
 export const startInstance = createStart(() => ({
   functionMiddleware: [attachSupabaseAuth],
-  requestMiddleware: [errorMiddleware, csrfMiddleware],
+  requestMiddleware: [securityHeaders, errorMiddleware, csrfMiddleware],
 }));

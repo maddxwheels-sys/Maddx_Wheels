@@ -29,18 +29,20 @@ function CarsPage() {
   const cats = useQuery(categoriesQuery);
   const cars = useQuery(carsQuery);
 
-  const activeCat = cats.data?.find((c) => c.id === cat);
+  const effectiveCat =
+    cat && cats.isSuccess && cats.data.some((c) => c.id === cat) ? cat : undefined;
+  const activeCat = cats.data?.find((c) => c.id === effectiveCat);
   const catName = (id: string | null) => cats.data?.find((c) => c.id === id)?.name;
 
   const list = useMemo(() => {
     const q = query.trim().toLowerCase();
     return (cars.data ?? []).filter((c) => {
-      if (cat && c.category_id !== cat) return false;
-      if (onlyInStock && c.stock === "Sold out") return false;
+      if (effectiveCat && c.category_id !== effectiveCat) return false;
+      if (onlyInStock && (c.stock === "Sold out" || c.quantity <= 0)) return false;
       if (q && !c.name.toLowerCase().includes(q) && !(c.description ?? "").toLowerCase().includes(q)) return false;
       return true;
     });
-  }, [cars.data, cat, onlyInStock, query]);
+  }, [cars.data, effectiveCat, onlyInStock, query]);
 
   return (
     <div className="flex min-h-screen flex-col bg-background text-foreground">
@@ -88,7 +90,7 @@ function CarsPage() {
             to="/cars"
             search={{}}
             className={`shrink-0 rounded-full border px-4 py-1.5 text-sm ${
-              !cat ? "border-primary bg-primary text-primary-foreground" : "border-border hover:border-primary"
+              !effectiveCat ? "border-primary bg-primary text-primary-foreground" : "border-border hover:border-primary"
             }`}
           >
             All
@@ -99,7 +101,7 @@ function CarsPage() {
               to="/cars"
               search={{ cat: c.id }}
               className={`shrink-0 rounded-full border px-4 py-1.5 text-sm ${
-                cat === c.id ? "border-primary bg-primary text-primary-foreground" : "border-border hover:border-primary"
+                effectiveCat === c.id ? "border-primary bg-primary text-primary-foreground" : "border-border hover:border-primary"
               }`}
             >
               {c.name}
@@ -107,7 +109,27 @@ function CarsPage() {
           ))}
         </div>
 
-        {cars.isLoading ? (
+        {cats.isError && (
+          <p className="mt-3 text-sm text-muted-foreground">
+            Couldn't load categories.{" "}
+            <button type="button" onClick={() => cats.refetch()} className="font-semibold text-primary hover:underline">
+              Retry
+            </button>
+          </p>
+        )}
+
+        {cars.isError ? (
+          <div className="mt-10 rounded-2xl border border-dashed border-border p-10 text-center">
+            <p className="text-muted-foreground">Couldn't load cars. Please try again.</p>
+            <button
+              type="button"
+              onClick={() => cars.refetch()}
+              className="mt-4 inline-flex items-center justify-center rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground transition-colors hover:bg-primary/90"
+            >
+              Retry
+            </button>
+          </div>
+        ) : cars.isLoading ? (
           <p className="mt-10 text-muted-foreground">Loading cars…</p>
         ) : list.length === 0 ? (
           <p className="mt-10 rounded-2xl border border-dashed border-border p-10 text-center text-muted-foreground">

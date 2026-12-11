@@ -17,7 +17,7 @@ export const ORDER_STATUSES = ["Placed", "Confirmed", "Packed", "Out for deliver
 
 export const profileSchema = z.object({
   full_name: z.string().trim().min(2, "Enter your full name").max(100, "Name must be under 100 characters"),
-  phone: z.string().trim().regex(/^[0-9+() -]{8,18}$/, "Enter a valid phone number"),
+  phone: z.string().trim().regex(/^[0-9+() -]{8,18}$/, "Enter a valid phone number").refine((v) => v.replace(/\D/g, "").length >= 10, "Enter a valid phone number"),
   address: z.string().trim().min(10, "Enter your complete street address").max(500, "Address must be under 500 characters"),
   city: z.string().trim().min(2, "Enter your city").max(80),
   state: z.string().trim().min(2, "Enter your state").max(80),
@@ -32,11 +32,19 @@ export function isProfileComplete(profile: Profile | null | undefined): boolean 
 export const sessionQuery = {
   queryKey: ["auth-session"],
   queryFn: async () => {
-    const { data } = await supabase.auth.getSession();
+    const { data, error } = await supabase.auth.getSession();
+    if (error) throw error;
     return data.session;
   },
-  staleTime: Infinity,
+  staleTime: 30_000,
+  refetchOnWindowFocus: true,
 };
+
+export async function fetchIsAdmin(userId: string): Promise<boolean> {
+  const { data, error } = await supabase.from("user_roles").select("role").eq("user_id", userId).eq("role", "admin").maybeSingle();
+  if (error) throw error;
+  return !!data;
+}
 
 export const adminProfilesQuery = {
   queryKey: ["admin-profiles"],

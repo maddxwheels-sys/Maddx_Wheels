@@ -36,5 +36,41 @@ export default tseslint.config(
       "@typescript-eslint/no-unused-vars": "off",
     },
   },
+  {
+    files: ["src/routes/**/*.*", "src/components/**/*.*", "src/lib/razorpay.functions.ts"],
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        {
+          paths: [
+            {
+              name: "server-only",
+              message:
+                "TanStack Start does not use the Next.js `server-only` package. Rename the module to `*.server.ts` or mark it with `@tanstack/react-start/server-only`.",
+            },
+          ],
+          patterns: [
+            {
+              group: ["**/*.server", "**/client.server"],
+              message: "Server-only modules must not be imported into client code",
+              allowTypeImports: true,
+            },
+          ],
+        },
+      ],
+    },
+  },
+  {
+    files: ["src/routes/**/*.*", "src/components/**/*.*"],
+    rules: {
+      "no-restricted-syntax": [
+        "error",
+        {
+          selector: "ImportExpression[source.value=/\\.server$/]",
+          message: "Server-only modules must not be dynamically imported into client code",
+        },
+      ],
+    },
+  },
   eslintPluginPrettier,
 );

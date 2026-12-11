@@ -1,6 +1,6 @@
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Minus, Plus, Trash2 } from "lucide-react";
 import { SiteHeader } from "@/components/SiteHeader";
 import { useCart } from "@/components/CartProvider";
@@ -29,17 +29,50 @@ declare global {
 function loadRazorpayScript(): Promise<void> {
   if (typeof window !== "undefined" && window.Razorpay) return Promise.resolve();
   return new Promise((resolve, reject) => {
-    const existing = document.querySelector<HTMLScriptElement>('script[src="https://checkout.razorpay.com/v1/checkout.js"]');
+    let script: HTMLScriptElement | null = null;
+    let existing: HTMLScriptElement | null = null;
+    const timeout = setTimeout(() => {
+      (script ?? existing)?.remove();
+      reject(new Error("Could not load Razorpay checkout."));
+    }, 10000);
+    existing = document.querySelector<HTMLScriptElement>('script[src="https://checkout.razorpay.com/v1/checkout.js"]');
     if (existing) {
-      existing.addEventListener("load", () => resolve(), { once: true });
-      existing.addEventListener("error", () => reject(new Error("Could not load Razorpay checkout.")), { once: true });
+      if (window.Razorpay) {
+        clearTimeout(timeout);
+        resolve();
+        return;
+      }
+      existing.addEventListener(
+        "load",
+        () => {
+          clearTimeout(timeout);
+          resolve();
+        },
+        { once: true },
+      );
+      existing.addEventListener(
+        "error",
+        () => {
+          clearTimeout(timeout);
+          existing?.remove();
+          reject(new Error("Could not load Razorpay checkout."));
+        },
+        { once: true },
+      );
       return;
     }
-    const script = document.createElement("script");
+    script = document.createElement("script");
     script.src = "https://checkout.razorpay.com/v1/checkout.js";
     script.async = true;
-    script.onload = () => resolve();
-    script.onerror = () => reject(new Error("Could not load Razorpay checkout."));
+    script.onload = () => {
+      clearTimeout(timeout);
+      resolve();
+    };
+    script.onerror = () => {
+      clearTimeout(timeout);
+      script?.remove();
+      reject(new Error("Could not load Razorpay checkout."));
+    };
     document.body.appendChild(script);
   });
 }
@@ -65,19 +98,37 @@ function CartPage() {
   const qc = useQueryClient();
   const session = useQuery(sessionQuery);
   const user = session.data?.user;
+  const cars = useQuery(carsQuery);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [placed, setPlaced] = useState(false);
+  const [placedOrderId, setPlacedOrderId] = useState<string | null>(null);
+  const busyRef = useRef(false);
+  const verifyBusyRef = useRef(false);
+  const reconciledAtRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (!cart.loaded || !cars.data) return;
+    if (reconciledAtRef.current === cars.dataUpdatedAt) return;
+    reconciledAtRef.current = cars.dataUpdatedAt;
+    cart.reconcile(cars.data);
+  }, [cart.loaded, cars.data, cars.dataUpdatedAt, cart]);
 
   async function checkout() {
+    if (busyRef.current) return;
     if (!user) { await navigate({ to: "/account", search: { next: "cart" } }); return; }
     const items = cart.lines.map((line) => ({ car_id: line.car_id, quantity: line.quantity }));
+    busyRef.current = true;
     setBusy(true);
     setError(null);
+    const finishBusy = () => {
+      busyRef.current = false;
+      setBusy(false);
+    };
     try {
       const orderRes = await createCheckoutOrder({ data: { items } });
       if (!orderRes.ok) {
-        setBusy(false);
+        finishBusy();
         await navigate({ to: "/account", search: { next: "cart" } });
         return;
       }
@@ -95,32 +146,47 @@ function CartPage() {
         prefill: orderRes.prefill,
         theme: { color: "#e11d48" },
         modal: {
-          ondismiss: () => setBusy(false),
+          ondismiss: () => { if (!verifyBusyRef.current) finishBusy(); },
         },
         handler: async (payment: RazorpayResponse) => {
+          if (verifyBusyRef.current) return;
+          verifyBusyRef.current = true;
           try {
-            await verifyCheckoutPayment({ data: { ...payment, items } });
+            const verifyRes = await verifyCheckoutPayment({ data: { ...payment, items } });
+            if (verifyRes?.orderId != null) setPlacedOrderId(String(verifyRes.orderId));
             cart.clear();
             setPlaced(true);
             qc.invalidateQueries({ queryKey: ["my-orders", user.id] });
             qc.invalidateQueries({ queryKey: carsQuery.queryKey });
           } catch (err) {
+            const message = err instanceof Error ? err.message : "";
+            if (/unauthorized|invalid token/i.test(message)) {
+              setError("Your session expired after payment — please sign in again and contact support if the amount was deducted.");
+              await navigate({ to: "/account", search: { next: "cart" } });
+              return;
+            }
             setError(err instanceof Error ? err.message : "Payment verification failed.");
           } finally {
-            setBusy(false);
+            verifyBusyRef.current = false;
+            finishBusy();
           }
         },
       });
 
       rzp.on("payment.failed", (evt) => {
         setError(evt.error?.description || "Payment failed. Please try again.");
-        setBusy(false);
+        finishBusy();
       });
 
       rzp.open();
     } catch (err) {
+      const message = err instanceof Error ? err.message : "";
+      finishBusy();
+      if (/unauthorized|invalid token/i.test(message)) {
+        await navigate({ to: "/account", search: { next: "cart" } });
+        return;
+      }
       setError(err instanceof Error ? err.message : "Could not start payment.");
-      setBusy(false);
     }
   }
 
@@ -132,7 +198,7 @@ function CartPage() {
         <h1 className="mt-1 font-display text-4xl sm:text-5xl">Shopping cart</h1>
         {placed ? (
           <section className="mt-8 rounded-3xl border border-primary bg-card p-6 text-center sm:p-10">
-            <h2 className="font-display text-3xl">Order confirmed ✓</h2>
+            <h2 className="font-display text-3xl">{placedOrderId ? `Order #${placedOrderId} confirmed ✓` : "Order confirmed ✓"}</h2>
             <p className="mx-auto mt-3 max-w-md text-sm leading-6 text-muted-foreground">Your payment is verified and your order is confirmed. You can track it in your account.</p>
             <Link to="/account" search={{}} className="mt-6 inline-block rounded-full bg-primary px-6 py-3 text-sm font-semibold text-primary-foreground">View my order</Link>
           </section>
@@ -151,7 +217,7 @@ function CartPage() {
                   <div className="flex items-center rounded-full border border-border">
                     <button aria-label={`Reduce ${line.name} quantity`} onClick={() => cart.setQuantity(line.car_id, line.quantity - 1)} className="p-2.5"><Minus className="h-4 w-4" /></button>
                     <span className="w-7 text-center text-sm">{line.quantity}</span>
-                    <button aria-label={`Increase ${line.name} quantity`} onClick={() => cart.setQuantity(line.car_id, line.quantity + 1)} className="p-2.5"><Plus className="h-4 w-4" /></button>
+                    <button aria-label={`Increase ${line.name} quantity`} disabled={busy || line.quantity >= 20} onClick={() => cart.setQuantity(line.car_id, line.quantity + 1)} className="p-2.5 disabled:cursor-not-allowed disabled:opacity-40"><Plus className="h-4 w-4" /></button>
                   </div>
                   <button aria-label={`Remove ${line.name}`} onClick={() => cart.remove(line.car_id)} className="p-2 text-muted-foreground hover:text-destructive"><Trash2 className="h-4 w-4" /></button>
                 </div>
