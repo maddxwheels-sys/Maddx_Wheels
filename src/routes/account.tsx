@@ -70,6 +70,12 @@ function AccountPage() {
     if (orders.error) console.error(orders.error);
   }, [orders.error]);
 
+  useEffect(() => {
+    if (adminRole.data === true) {
+      navigate({ to: "/admin", replace: true });
+    }
+  }, [adminRole.data, navigate]);
+
   async function signOut() {
     if (signingOutRef.current) return;
     signingOutRef.current = true;
@@ -111,6 +117,8 @@ function AccountPage() {
             <p className="mb-6 mt-3 text-sm leading-6 text-muted-foreground">Use your Google account, then add your delivery details. You can track every order here.</p>
             <GoogleSignInButton next={next} />
           </section>
+        ) : adminRole.data === true ? (
+          <p className="text-muted-foreground">Opening dashboard…</p>
         ) : (
           <>
             <div className="flex flex-wrap items-end justify-between gap-4">
@@ -120,11 +128,6 @@ function AccountPage() {
                 <p className="mt-2 truncate text-sm text-muted-foreground">{user.email}</p>
               </div>
               <div className="flex flex-wrap gap-2">
-                {adminRole.data === true && (
-                  <Link to="/admin" className="rounded-full bg-primary px-4 py-2 text-sm font-semibold text-primary-foreground hover:opacity-90">
-                    Open Dashboard
-                  </Link>
-                )}
                 {adminRole.isError && (
                   <button type="button" onClick={() => adminRole.refetch()} className="rounded-full border border-border px-4 py-2 text-sm hover:border-primary">Could not verify dashboard access — Retry</button>
                 )}

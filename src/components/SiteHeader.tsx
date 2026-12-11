@@ -29,19 +29,16 @@ export function SiteHeader({ overlay = false }: { overlay?: boolean }) {
           </Link>
           {session.isLoading || (user && adminRole.isLoading) ? (
             <span aria-hidden="true" className="grid h-10 w-10 shrink-0 place-items-center rounded-full border border-border text-muted-foreground">…</span>
+          ) : isAdmin ? (
+            <Link to="/admin" aria-label="Dashboard" className="flex items-center gap-2 rounded-full bg-primary px-3 py-2.5 text-primary-foreground hover:opacity-90 sm:px-4">
+              <LayoutDashboard className="h-4 w-4" />
+              <span className="hidden sm:inline">Dashboard</span>
+            </Link>
           ) : (
-            <>
-              {isAdmin && (
-                <Link to="/admin" aria-label="Dashboard" className="flex items-center gap-2 rounded-full bg-primary px-3 py-2.5 text-primary-foreground hover:opacity-90 sm:px-4">
-                  <LayoutDashboard className="h-4 w-4" />
-                  <span className="hidden sm:inline">Dashboard</span>
-                </Link>
-              )}
-              <Link to="/account" search={{}} aria-label={user ? "My account" : "Sign in"} className="flex items-center gap-2 rounded-full bg-primary px-3 py-2.5 text-primary-foreground hover:opacity-90 sm:px-4">
-                <UserRound className="h-4 w-4" />
-                <span className="hidden sm:inline">{user ? "My account" : "Sign in"}</span>
-              </Link>
-            </>
+            <Link to="/account" search={{}} aria-label={user ? "My account" : "Sign in"} className="flex items-center gap-2 rounded-full bg-primary px-3 py-2.5 text-primary-foreground hover:opacity-90 sm:px-4">
+              <UserRound className="h-4 w-4" />
+              <span className="hidden sm:inline">{user ? "My account" : "Sign in"}</span>
+            </Link>
           )}
         </nav>
       </div>
