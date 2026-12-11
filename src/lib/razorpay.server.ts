@@ -31,6 +31,9 @@ export async function createRazorpayOrder(amountPaise: number, receipt: string) 
     });
   } catch (error) {
     console.error("Razorpay order creation request failed:", error);
+    if (error instanceof Error && error.message.includes("Missing RAZORPAY_")) {
+      throw error;
+    }
     throw new Error("Payment provider error");
   }
 

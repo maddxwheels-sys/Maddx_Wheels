@@ -111,6 +111,9 @@ export const createCheckoutOrder = createServerFn({ method: "POST" })
       );
     } catch (error) {
       console.error("Failed to create Razorpay order:", error);
+      if (error instanceof Error && error.message.includes("Missing RAZORPAY_")) {
+        throw new Error("Razorpay keys are not configured on the server.");
+      }
       throw new Error("Payment provider error");
     }
 
@@ -125,10 +128,16 @@ export const createCheckoutOrder = createServerFn({ method: "POST" })
       });
       if (pendingError) {
         console.error("Failed to store pending checkout:", pendingError);
+        if (pendingError.message.includes("pending_checkouts")) {
+          throw new Error("Database migration 0008_security_hardening.sql has not been applied.");
+        }
         throw new Error("Payment provider error");
       }
     } catch (error) {
-      if (error instanceof Error && error.message === "Payment provider error") throw error;
+      if (error instanceof Error && (error.message === "Payment provider error" || error.message.startsWith("Database migration"))) throw error;
+      if (error instanceof Error && error.message.includes("SUPABASE_SERVICE_ROLE_KEY")) {
+        throw new Error("Server is missing SUPABASE_SERVICE_ROLE_KEY.");
+      }
       console.error("Failed to store pending checkout:", error);
       throw new Error("Payment provider error");
     }
