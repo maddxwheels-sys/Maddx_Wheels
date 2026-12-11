@@ -158,7 +158,8 @@ function CartPage() {
           try {
             const verifyRes = await verifyCheckoutPayment({ data: { ...payment, items } });
             if (verifyRes?.ok === true) {
-              if (verifyRes.orderId != null) setPlacedOrderId(String(verifyRes.orderId));
+              const displayOrder = verifyRes.orderNumber ?? verifyRes.orderId;
+              if (displayOrder != null) setPlacedOrderId(String(displayOrder));
               cart.clear();
               setPlaced(true);
               qc.invalidateQueries({ queryKey: ["my-orders", user.id] });
@@ -211,7 +212,7 @@ function CartPage() {
         <h1 className="mt-1 font-display text-4xl sm:text-5xl">Shopping cart</h1>
         {placed ? (
           <section className="mt-8 rounded-3xl border border-primary bg-card p-6 text-center sm:p-10">
-            <h2 className="font-display text-3xl">{placedOrderId ? `Order #${placedOrderId} confirmed ✓` : "Order confirmed ✓"}</h2>
+            <h2 className="font-display text-3xl">Order confirmed ✓</h2>
             <p className="mx-auto mt-3 max-w-md text-sm leading-6 text-muted-foreground">Your payment is verified and your order is confirmed. You can track it in your account.</p>
             <Link to="/account" search={{}} className="mt-6 inline-block rounded-full bg-primary px-6 py-3 text-sm font-semibold text-primary-foreground">View my order</Link>
           </section>

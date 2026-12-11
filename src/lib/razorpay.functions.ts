@@ -201,7 +201,7 @@ export const verifyCheckoutPayment = createServerFn({ method: "POST" })
     const existingOrderForUser = async () => {
       const { data: existing } = await supabaseAdmin
         .from("orders")
-        .select("id")
+        .select("id, order_number")
         .eq("razorpay_payment_id", data.razorpay_payment_id)
         .eq("user_id", context.userId)
         .maybeSingle();
@@ -224,7 +224,7 @@ export const verifyCheckoutPayment = createServerFn({ method: "POST" })
       // order for this payment can be returned (idempotent retry).
       const existingOrder = await existingOrderForUser();
       if (existingOrder) {
-        return { ok: true as const, orderId: existingOrder.id };
+        return { ok: true as const, orderId: existingOrder.id, orderNumber: existingOrder.order_number };
       }
       throw new Error("Payment verification failed. Contact support if any amount was deducted.");
     }
@@ -239,7 +239,7 @@ export const verifyCheckoutPayment = createServerFn({ method: "POST" })
     if (pending.consumed_at !== null) {
       const existingOrder = await existingOrderForUser();
       if (existingOrder) {
-        return { ok: true as const, orderId: existingOrder.id };
+        return { ok: true as const, orderId: existingOrder.id, orderNumber: existingOrder.order_number };
       }
       throw new Error("Payment verification failed. Contact support if any amount was deducted.");
     }
@@ -326,10 +326,15 @@ export const verifyCheckoutPayment = createServerFn({ method: "POST" })
       // return the existing order instead of stranding a paid customer.
       const existingOrder = await existingOrderForUser();
       if (existingOrder) {
-        return { ok: true as const, orderId: existingOrder.id };
+        return { ok: true as const, orderId: existingOrder.id, orderNumber: existingOrder.order_number };
       }
       console.error("place_paid_order failed:", error);
       throw new Error("Payment verification failed. Contact support if any amount was deducted.");
     }
-    return { ok: true as const, orderId };
+    const { data: orderRow } = await supabaseAdmin
+      .from("orders")
+      .select("order_number")
+      .eq("id", orderId)
+      .maybeSingle();
+    return { ok: true as const, orderId, orderNumber: orderRow?.order_number ?? null };
   });
