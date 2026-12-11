@@ -1,4 +1,4 @@
--- Store Razorpay IDs on orders and provide place_paid_order RPC
+-- Store Razorpay IDs on orders and provide place_paid_order RPCh
 ALTER TABLE public.orders
   ADD COLUMN IF NOT EXISTS razorpay_order_id text,
   ADD COLUMN IF NOT EXISTS razorpay_payment_id text;
