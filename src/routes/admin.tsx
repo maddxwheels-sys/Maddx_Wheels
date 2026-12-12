@@ -642,6 +642,14 @@ function OrdersAdmin() {
   const [pendingId, setPendingId] = useState<string | null>(null);
   const [billOrderId, setBillOrderId] = useState<string | null>(null);
   const [previewImage, setPreviewImage] = useState<{ url: string; name: string } | null>(null);
+  const [statusFilter, setStatusFilter] = useState<"All" | (typeof ORDER_STATUSES)[number]>("All");
+
+  const allOrders = orders.data ?? [];
+  const filteredOrders = statusFilter === "All"
+    ? allOrders
+    : allOrders.filter((order) => order.status === statusFilter);
+  const countFor = (status: "All" | (typeof ORDER_STATUSES)[number]) =>
+    status === "All" ? allOrders.length : allOrders.filter((order) => order.status === status).length;
 
   async function updateStatus(id: string, status: string) {
     if (!(ORDER_STATUSES as readonly string[]).includes(status)) { alert("Invalid order status"); return; }
@@ -660,17 +668,46 @@ function OrdersAdmin() {
     <section>
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div><h2 className="font-display text-3xl">Customer orders</h2><p className="mt-1 text-sm text-muted-foreground">Contact customers and update each order as it moves towards delivery.</p></div>
-        <span className="rounded-full bg-secondary px-3 py-1 text-sm">{orders.data?.length ?? 0} orders</span>
+        <span className="rounded-full bg-secondary px-3 py-1 text-sm">{filteredOrders.length} order{filteredOrders.length === 1 ? "" : "s"}</span>
+      </div>
+      <div className="mt-5 flex gap-2 overflow-x-auto pb-2 sm:flex-wrap sm:overflow-visible">
+        {(["All", ...ORDER_STATUSES] as const).map((status) => {
+          const active = statusFilter === status;
+          const count = countFor(status);
+          return (
+            <button
+              key={status}
+              type="button"
+              onClick={() => setStatusFilter(status)}
+              className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-4 py-1.5 text-sm transition ${
+                active
+                  ? "border-primary bg-primary text-primary-foreground"
+                  : "border-border hover:border-primary"
+              }`}
+            >
+              <span>{status}</span>
+              <span
+                className={`rounded-full px-1.5 py-0.5 text-[11px] font-semibold leading-none ${
+                  active ? "bg-primary-foreground/20 text-primary-foreground" : "bg-secondary text-muted-foreground"
+                }`}
+              >
+                {count}
+              </span>
+            </button>
+          );
+        })}
       </div>
       {(orders.isError || profiles.isError) ? (
         <div className="mt-6 rounded-2xl border border-destructive/40 p-6 text-sm">
           <p>Could not load orders.</p>
           <button onClick={() => { void orders.refetch(); void profiles.refetch(); }} className={`${btn} mt-3`}>Retry</button>
         </div>
-      ) : orders.isLoading ? <p className="mt-6 text-muted-foreground">Loading orders…</p> : !orders.data?.length ? (
-        <p className="mt-6 rounded-2xl border border-dashed border-border p-10 text-center text-muted-foreground">No customer orders yet.</p>
+      ) : orders.isLoading ? <p className="mt-6 text-muted-foreground">Loading orders…</p> : !filteredOrders.length ? (
+        <p className="mt-6 rounded-2xl border border-dashed border-border p-10 text-center text-muted-foreground">
+          {statusFilter === "All" ? "No customer orders yet." : `No ${statusFilter} orders right now.`}
+        </p>
       ) : (
-        <div className="mt-6 space-y-4">{orders.data.map((order) => {
+        <div className="mt-6 space-y-4">{filteredOrders.map((order) => {
           const email = profiles.data?.find((profile) => profile.id === order.user_id)?.email;
           return (
             <article key={order.id} className="rounded-2xl border border-border bg-card p-4 sm:p-5">
