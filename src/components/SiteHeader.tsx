@@ -1,6 +1,7 @@
 import { Link } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
-import { LayoutDashboard, ShoppingBag, UserRound } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import { LayoutDashboard, Package, ShoppingBag, UserRound } from "lucide-react";
 import { useCart } from "@/components/CartProvider";
 import { fetchIsAdmin, sessionQuery } from "@/lib/commerce";
 
@@ -12,6 +13,26 @@ export function SiteHeader({ overlay = false }: { overlay?: boolean }) {
   const user = session.data?.user;
   const adminRole = useQuery({ queryKey: ["is-admin", user?.id], queryFn: () => fetchIsAdmin(user!.id, user!.email), enabled: !!user });
   const isAdmin = adminRole.data === true;
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
+        setMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setMenuOpen(false);
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [menuOpen]);
   return (
     <header className={`${overlay ? "absolute" : "sticky bg-background/90 backdrop-blur border-b border-border"} inset-x-0 top-0 z-20`}>
       <div className="mx-auto flex max-w-7xl items-center justify-between gap-2 px-3 py-3 sm:gap-3 sm:px-6">
@@ -34,10 +55,55 @@ export function SiteHeader({ overlay = false }: { overlay?: boolean }) {
               <LayoutDashboard className="h-4 w-4" />
               <span className="hidden sm:inline">Dashboard</span>
             </Link>
+          ) : user ? (
+            <div ref={menuRef} className="relative">
+              <button
+                type="button"
+                onClick={() => setMenuOpen((open) => !open)}
+                aria-label="Profile menu"
+                aria-expanded={menuOpen}
+                aria-haspopup="menu"
+                className="grid h-10 w-10 place-items-center rounded-full bg-primary text-primary-foreground transition hover:opacity-90"
+              >
+                <UserRound className="h-5 w-5" />
+              </button>
+              {menuOpen && (
+                <div
+                  role="menu"
+                  className="absolute right-0 mt-2 w-52 overflow-hidden rounded-2xl border border-border bg-card p-1.5 shadow-2xl"
+                >
+                  {user.email && (
+                    <p className="truncate border-b border-border px-3 py-2 text-xs text-muted-foreground">
+                      {user.email}
+                    </p>
+                  )}
+                  <Link
+                    role="menuitem"
+                    to="/account"
+                    search={{ tab: "profile" }}
+                    onClick={() => setMenuOpen(false)}
+                    className="mt-1 flex items-center gap-2.5 rounded-xl px-3 py-2.5 text-sm font-medium text-foreground transition hover:bg-secondary"
+                  >
+                    <UserRound className="h-4 w-4 text-primary" />
+                    Profile
+                  </Link>
+                  <Link
+                    role="menuitem"
+                    to="/account"
+                    search={{ tab: "orders" }}
+                    onClick={() => setMenuOpen(false)}
+                    className="flex items-center gap-2.5 rounded-xl px-3 py-2.5 text-sm font-medium text-foreground transition hover:bg-secondary"
+                  >
+                    <Package className="h-4 w-4 text-primary" />
+                    My orders
+                  </Link>
+                </div>
+              )}
+            </div>
           ) : (
-            <Link to="/account" search={{}} aria-label={user ? "My account" : "Sign in"} className="flex items-center gap-2 rounded-full bg-primary px-3 py-2.5 text-primary-foreground hover:opacity-90 sm:px-4">
+            <Link to="/account" search={{}} aria-label="Sign in" className="flex items-center gap-2 rounded-full bg-primary px-3 py-2.5 text-primary-foreground hover:opacity-90 sm:px-4">
               <UserRound className="h-4 w-4" />
-              <span className="hidden sm:inline">{user ? "My account" : "Sign in"}</span>
+              <span className="hidden sm:inline">Sign in</span>
             </Link>
           )}
         </nav>

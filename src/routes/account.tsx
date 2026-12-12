@@ -8,7 +8,10 @@ import { fetchIsAdmin, fetchOrders, isProfileComplete, profileSchema, sessionQue
 import { formatINR } from "@/lib/format";
 
 export const Route = createFileRoute("/account")({
-  validateSearch: (search: Record<string, unknown>): { next?: "cart" } => search["next"] === "cart" ? { next: "cart" } : {},
+  validateSearch: (search: Record<string, unknown>): { next?: "cart"; tab?: "profile" | "orders" } => ({
+    ...(search["next"] === "cart" ? { next: "cart" as const } : {}),
+    ...(search["tab"] === "orders" || search["tab"] === "profile" ? { tab: search["tab"] } : {}),
+  }),
   head: () => ({
     meta: [
       { title: "My account & orders — Maddx Wheels" },
@@ -26,7 +29,8 @@ export const Route = createFileRoute("/account")({
 const input = "w-full rounded-lg border border-input bg-background px-3 py-2.5 text-sm outline-hidden focus:border-primary";
 
 function AccountPage() {
-  const { next } = Route.useSearch();
+  const { next, tab } = Route.useSearch();
+  const activeTab = tab === "orders" ? "orders" : "profile";
   const navigate = useNavigate();
   const qc = useQueryClient();
   const session = useQuery(sessionQuery);
@@ -135,8 +139,29 @@ function AccountPage() {
               </div>
             </div>
             {signOutError && <p role="alert" className="mt-3 text-sm text-destructive">{signOutError}</p>}
-            <div className="mt-8 grid items-start gap-6 lg:grid-cols-[400px_minmax(0,1fr)]">
-              <section className="rounded-2xl border border-border bg-card p-5 sm:p-6">
+            <div className="mt-6 flex gap-2">
+              <Link
+                to="/account"
+                search={next ? { next, tab: "profile" } : { tab: "profile" }}
+                className={`rounded-full border px-5 py-2 text-sm font-medium transition ${
+                  activeTab === "profile" ? "border-primary bg-primary text-primary-foreground" : "border-border hover:border-primary"
+                }`}
+              >
+                Profile
+              </Link>
+              <Link
+                to="/account"
+                search={next ? { next, tab: "orders" } : { tab: "orders" }}
+                className={`rounded-full border px-5 py-2 text-sm font-medium transition ${
+                  activeTab === "orders" ? "border-primary bg-primary text-primary-foreground" : "border-border hover:border-primary"
+                }`}
+              >
+                My orders
+              </Link>
+            </div>
+            <div className="mt-6">
+              {activeTab === "profile" ? (
+              <section className="max-w-lg rounded-2xl border border-border bg-card p-5 sm:p-6">
                 <h2 className="font-display text-2xl">Delivery details</h2>
                 <p className="mt-1 text-sm text-muted-foreground">Required before placing an order. Only you and the shop owner can see these.</p>
                 {profile.isLoading ? <p className="mt-5 text-sm text-muted-foreground">Loading details…</p> : profile.isError ? (
@@ -153,6 +178,7 @@ function AccountPage() {
                   <Link to="/cart" className="mt-4 block rounded-full bg-primary px-5 py-3 text-center text-sm font-semibold text-primary-foreground">Continue to checkout</Link>
                 )}
               </section>
+              ) : (
               <section className="min-w-0">
                 <h2 className="font-display text-3xl">My orders</h2>
                 {orders.isLoading ? <p className="mt-4 text-muted-foreground">Loading orders…</p> : orders.isError ? (
@@ -166,7 +192,7 @@ function AccountPage() {
                     <Link to="/" hash="cars" search={{}} className="mt-4 inline-block rounded-full bg-primary px-5 py-2 text-sm font-semibold text-primary-foreground">Shop cars</Link>
                   </div>
                 ) : (
-                  <div className="mt-4 space-y-4">{orders.data.map((order) => (
+                  <div className="mt-4 grid gap-4 md:grid-cols-2">{orders.data.map((order) => (
                     <article key={order.id} className="rounded-2xl border border-border bg-card p-4 sm:p-5">
                       <div className="flex flex-wrap items-start justify-between gap-3">
                         <div><h3 className="font-display text-2xl">Order #{order.order_number}</h3><p className="text-xs text-muted-foreground">{new Date(order.created_at).toLocaleString("en-IN")}</p></div>
@@ -180,6 +206,7 @@ function AccountPage() {
                   ))}</div>
                 )}
               </section>
+              )}
             </div>
           </>
         )}

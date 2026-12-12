@@ -333,8 +333,42 @@ export const verifyCheckoutPayment = createServerFn({ method: "POST" })
     }
     const { data: orderRow } = await supabaseAdmin
       .from("orders")
-      .select("order_number")
+      .select("order_number, created_at, total, payment_status, razorpay_payment_id, full_name, phone, address, city, state, postal_code")
       .eq("id", orderId)
       .maybeSingle();
+
+    if (orderRow) {
+      try {
+        const { data: orderItems } = await supabaseAdmin
+          .from("order_items")
+          .select("car_name, image_url, unit_price, quantity")
+          .eq("order_id", orderId);
+
+        const { sendOrderConfirmationEmails } = await import("./email.server");
+        await sendOrderConfirmationEmails({
+          orderNumber: orderRow.order_number,
+          createdAt: orderRow.created_at,
+          total: Number(orderRow.total),
+          paymentStatus: orderRow.payment_status,
+          razorpayPaymentId: orderRow.razorpay_payment_id ?? data.razorpay_payment_id,
+          customerName: orderRow.full_name,
+          customerEmail: profile.email ?? "",
+          phone: orderRow.phone,
+          address: orderRow.address,
+          city: orderRow.city,
+          state: orderRow.state,
+          postalCode: orderRow.postal_code,
+          items: (orderItems ?? []).map((item) => ({
+            car_name: item.car_name,
+            image_url: item.image_url,
+            unit_price: Number(item.unit_price),
+            quantity: item.quantity,
+          })),
+        });
+      } catch (emailError) {
+        console.error("Failed to send order confirmation emails:", emailError);
+      }
+    }
+
     return { ok: true as const, orderId, orderNumber: orderRow?.order_number ?? null };
   });
