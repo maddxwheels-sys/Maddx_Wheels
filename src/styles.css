@@ -156,3 +156,28 @@
     color: var(--color-foreground);
   }
 }
+
+@media print {
+  body {
+    background: #ffffff !important;
+    color: #111111 !important;
+  }
+
+  body > *:not(.order-bill-overlay) {
+    display: none !important;
+  }
+
+  .order-bill-overlay {
+    position: static !important;
+    background: #ffffff !important;
+    padding: 0 !important;
+    display: block !important;
+  }
+
+  .order-bill-sheet {
+    max-width: 100% !important;
+    border: none !important;
+    box-shadow: none !important;
+    border-radius: 0 !important;
+  }
+}

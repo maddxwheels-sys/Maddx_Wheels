@@ -1,12 +1,15 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { FileText } from "lucide-react";
 import { z } from "zod";
 import type { User } from "@supabase/supabase-js";
 import { supabase } from "@/integrations/supabase/client";
 import { carsQuery, categoriesQuery, settingsQuery, uploadMedia, STOCK_OPTIONS } from "@/lib/shop";
 import { formatINR } from "@/lib/format";
 import { SiteHeader } from "@/components/SiteHeader";
+import { OrderBillModal } from "@/components/OrderBillModal";
+import { ImageLightbox } from "@/components/ImageLightbox";
 import { ADMIN_EMAIL, adminProfilesQuery, fetchOrders, isAdminEmail, isProfileComplete, ORDER_STATUSES } from "@/lib/commerce";
 
 export const Route = createFileRoute("/admin")({
@@ -637,6 +640,8 @@ function OrdersAdmin() {
   const orders = useQuery({ queryKey: ["admin-orders"], queryFn: () => fetchOrders() });
   const profiles = useQuery(adminProfilesQuery);
   const [pendingId, setPendingId] = useState<string | null>(null);
+  const [billOrderId, setBillOrderId] = useState<string | null>(null);
+  const [previewImage, setPreviewImage] = useState<{ url: string; name: string } | null>(null);
 
   async function updateStatus(id: string, status: string) {
     if (!(ORDER_STATUSES as readonly string[]).includes(status)) { alert("Invalid order status"); return; }
@@ -681,18 +686,70 @@ function OrdersAdmin() {
                   <p className="mt-3 leading-6 text-muted-foreground">{order.address}<br />{order.city}, {order.state} — {order.postal_code}</p>
                 </div>
                 <div>
-                  <ul className="space-y-2 text-sm">{order.items.map((item) => <li key={item.id} className="flex justify-between gap-3"><span>{item.car_name} × {item.quantity}</span><span className="shrink-0">{formatINR(item.unit_price * item.quantity)}</span></li>)}</ul>
+                  <ul className="space-y-3 text-sm">
+                    {order.items.map((item) => (
+                      <li key={item.id} className="flex items-center gap-3 rounded-xl border border-border/60 bg-background/40 p-2.5">
+                        <div className="h-14 w-14 shrink-0 overflow-hidden rounded-lg bg-secondary sm:h-16 sm:w-16">
+                          {item.image_url ? (
+                            <button
+                              type="button"
+                              onClick={() => setPreviewImage({ url: item.image_url!, name: item.car_name })}
+                              aria-label={`View full photo of ${item.car_name}`}
+                              className="block h-full w-full cursor-zoom-in"
+                            >
+                              <img src={item.image_url} alt={item.car_name} loading="lazy" className="h-full w-full object-cover transition hover:scale-105" />
+                            </button>
+                          ) : (
+                            <div className="grid h-full place-items-center text-[10px] text-muted-foreground">No photo</div>
+                          )}
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <p className="truncate font-semibold">{item.car_name}</p>
+                          <p className="mt-0.5 text-xs text-muted-foreground">{formatINR(item.unit_price)} × {item.quantity}</p>
+                        </div>
+                        <span className="shrink-0 font-semibold">{formatINR(item.unit_price * item.quantity)}</span>
+                      </li>
+                    ))}
+                  </ul>
                   <p className="mt-3 text-xs text-muted-foreground">Online payment: <strong className="text-foreground">{order.payment_status}</strong></p>
+                  {order.razorpay_payment_id && (
+                    <p className="mt-1 break-all text-xs text-muted-foreground">
+                      Payment ID: <strong className="select-all font-mono text-foreground">{order.razorpay_payment_id}</strong>
+                    </p>
+                  )}
                 </div>
               </div>
-              <label className="mt-4 flex flex-wrap items-center gap-3 text-sm">Order status
-                <select value={order.status} disabled={pendingId === order.id} onChange={(event) => updateStatus(order.id, event.target.value)} className={`${input} w-auto`}>
-                  {ORDER_STATUSES.map((status) => <option key={status}>{status}</option>)}
-                </select>
-              </label>
+              <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
+                <label className="flex flex-wrap items-center gap-3 text-sm">Order status
+                  <select value={order.status} disabled={pendingId === order.id} onChange={(event) => updateStatus(order.id, event.target.value)} className={`${input} w-auto`}>
+                    {ORDER_STATUSES.map((status) => <option key={status}>{status}</option>)}
+                  </select>
+                </label>
+                <button
+                  type="button"
+                  onClick={() => setBillOrderId(order.id)}
+                  className="inline-flex items-center gap-2 rounded-full border border-primary px-4 py-2 text-xs font-semibold text-foreground transition hover:bg-primary hover:text-primary-foreground sm:text-sm"
+                >
+                  <FileText className="h-4 w-4" />
+                  View bill
+                </button>
+              </div>
             </article>
           );
         })}</div>
+      )}
+      {(() => {
+        const activeOrder = billOrderId ? orders.data?.find((o) => o.id === billOrderId) : undefined;
+        if (!activeOrder) return null;
+        const email = profiles.data?.find((profile) => profile.id === activeOrder.user_id)?.email;
+        return <OrderBillModal order={activeOrder} customerEmail={email} onClose={() => setBillOrderId(null)} />;
+      })()}
+      {previewImage && (
+        <ImageLightbox
+          url={previewImage.url}
+          name={previewImage.name}
+          onClose={() => setPreviewImage(null)}
+        />
       )}
     </section>
   );
