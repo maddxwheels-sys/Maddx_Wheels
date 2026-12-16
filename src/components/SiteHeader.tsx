@@ -1,7 +1,7 @@
 import { Link } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
-import { LayoutDashboard, Package, ShoppingBag, UserRound } from "lucide-react";
+import { Car, ChevronDown, LayoutDashboard, LayoutGrid, Menu, Package, ShoppingBag, UserRound } from "lucide-react";
 import { useCart } from "@/components/CartProvider";
 import { fetchIsAdmin, sessionQuery } from "@/lib/commerce";
 
@@ -20,6 +20,30 @@ export function SiteHeader({ overlay = false }: { overlay?: boolean }) {
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
   const menuButtonRef = useRef<HTMLButtonElement>(null);
+  const [navMenuOpen, setNavMenuOpen] = useState(false);
+  const navMenuRef = useRef<HTMLDivElement>(null);
+  const navMenuButtonRef = useRef<HTMLButtonElement>(null);
+
+  useEffect(() => {
+    if (!navMenuOpen) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (navMenuRef.current && !navMenuRef.current.contains(e.target as Node)) {
+        setNavMenuOpen(false);
+      }
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setNavMenuOpen(false);
+        navMenuButtonRef.current?.focus();
+      }
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [navMenuOpen]);
 
   useEffect(() => {
     if (!menuOpen) return;
@@ -57,17 +81,49 @@ export function SiteHeader({ overlay = false }: { overlay?: boolean }) {
           </span>
         </Link>
         <nav className="flex shrink-0 items-center gap-1.5 text-sm font-medium sm:gap-3">
-          <Link
-            to="/"
-            hash="categories"
-            search={{}}
-            className="rounded-full px-2.5 py-1.5 hover:text-primary"
-          >
-            Categories
-          </Link>
-          <Link to="/cars" search={{}} className="rounded-full px-2.5 py-1.5 hover:text-primary">
-            All cars
-          </Link>
+          <div ref={navMenuRef} className="relative">
+            <button
+              ref={navMenuButtonRef}
+              type="button"
+              onClick={() => setNavMenuOpen((open) => !open)}
+              aria-label="Browse menu"
+              aria-expanded={navMenuOpen}
+              aria-haspopup="menu"
+              className="inline-flex items-center gap-1.5 rounded-full border border-border p-2.5 text-foreground transition hover:border-primary sm:px-4 sm:py-2"
+            >
+              <Menu className="h-4 w-4 sm:h-4 sm:w-4" />
+              <span className="hidden sm:inline">Menu</span>
+              <ChevronDown className={`hidden h-3.5 w-3.5 transition-transform sm:inline ${navMenuOpen ? "rotate-180" : ""}`} />
+            </button>
+            {navMenuOpen && (
+              <div
+                role="menu"
+                className="absolute right-0 mt-2 w-44 overflow-hidden rounded-2xl border border-border bg-card p-1.5 shadow-2xl"
+              >
+                <Link
+                  role="menuitem"
+                  to="/"
+                  hash="categories"
+                  search={{}}
+                  onClick={() => setNavMenuOpen(false)}
+                  className="flex items-center gap-2.5 rounded-xl px-3 py-2.5 text-sm font-medium text-foreground transition hover:bg-secondary"
+                >
+                  <LayoutGrid className="h-4 w-4 text-primary" />
+                  Categories
+                </Link>
+                <Link
+                  role="menuitem"
+                  to="/cars"
+                  search={{}}
+                  onClick={() => setNavMenuOpen(false)}
+                  className="flex items-center gap-2.5 rounded-xl px-3 py-2.5 text-sm font-medium text-foreground transition hover:bg-secondary"
+                >
+                  <Car className="h-4 w-4 text-primary" />
+                  All cars
+                </Link>
+              </div>
+            )}
+          </div>
           <Link
             to="/cart"
             aria-label={`Cart with ${cart.count} item${cart.count === 1 ? "" : "s"}`}

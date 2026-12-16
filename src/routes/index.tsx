@@ -134,14 +134,14 @@ function Index() {
             </button>
           </p>
         )}
-        <div className="mt-8 grid grid-cols-2 gap-3 sm:gap-5 lg:grid-cols-4">
+        <div className="no-scrollbar -mx-5 mt-8 flex snap-x snap-mandatory gap-3 overflow-x-auto px-5 pb-2 sm:mx-0 sm:grid sm:grid-cols-2 sm:gap-5 sm:overflow-visible sm:px-0 sm:pb-0 md:grid-cols-3 lg:grid-cols-4">
           {(cats.data ?? []).map((c) => (
             <Link
               key={c.id}
               to="/"
               search={{ cat: c.id }}
               hash="cars"
-              className={`group relative aspect-[16/10] overflow-hidden rounded-2xl border bg-card ${effectiveCat === c.id ? "border-primary" : "border-border"}`}
+              className={`group relative aspect-[16/10] w-[68%] shrink-0 snap-start overflow-hidden rounded-2xl border bg-card sm:w-auto ${effectiveCat === c.id ? "border-primary" : "border-border"}`}
             >
               {c.image_url && (
                 <img
@@ -180,7 +180,7 @@ function Index() {
             </Link>
           </div>
         </div>
-        <div className="mt-5 flex gap-2 overflow-x-auto pb-2">
+        <div className="no-scrollbar mt-5 flex gap-2 overflow-x-auto pb-2">
           <Link
             to="/"
             search={{}}

@@ -211,7 +211,7 @@ function CarsPage() {
           </div>
         </div>
 
-        <div className="mt-4 flex gap-2 overflow-x-auto pb-2 sm:flex-wrap sm:overflow-visible">
+        <div className="no-scrollbar mt-4 flex gap-2 overflow-x-auto pb-2 sm:flex-wrap sm:overflow-visible">
           <Link
             to="/cars"
             search={searchWith({ cat: undefined, page: undefined })}
