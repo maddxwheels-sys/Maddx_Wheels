@@ -4,7 +4,7 @@
 -- homepage-video updates. This adds the column and replaces the function
 -- with a guarded version. Idempotent; safe to run even on a fresh DB.
 --
--- Fresh installs don't need this file: 0009_audit_concurrency_privacy.sql
+-- Fresh installs don't need this file: 0009_audit_concurrenccy_privacy.sql
 -- already includes both fixes (setup.sql mirrors them plus this hotfix).
 
 ALTER TABLE public.site_settings
