@@ -21,6 +21,7 @@ import { formatDateIST, formatDateTimeIST, formatINR } from "@/lib/format";
 import { SiteHeader } from "@/components/SiteHeader";
 import { OrderBillModal } from "@/components/OrderBillModal";
 import { ImageLightbox } from "@/components/ImageLightbox";
+import { CarPhotoPicker } from "@/components/CarPhotoPicker";
 import { Pagination } from "@/components/Pagination";
 import { RowsSkeleton } from "@/components/Skeleton";
 import {
@@ -559,6 +560,7 @@ function CarsAdmin() {
   const search = useDebounced(searchInput);
   const [page, setPage] = useState(1);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [selectedPhoto, setSelectedPhoto] = useState<File | null>(null);
 
   const cars = useQuery({
     queryKey: ["admin-cars", filter || "all", search, page],
@@ -609,7 +611,7 @@ function CarsAdmin() {
     setMsg(null);
     let uploadedPath: string | null = null;
     try {
-      const file = f.get("image");
+      const file = selectedPhoto ?? f.get("image");
       let image_url: string | null = null;
       if (file instanceof File && file.size > 0) {
         const uploaded = await uploadMediaWithPath(file, "cars");
@@ -629,6 +631,7 @@ function CarsAdmin() {
       }
       uploadedPath = null;
       form.reset();
+      setSelectedPhoto(null);
       setMsg("Car added ✓");
       toast.success("Car added ✓");
       invalidate();
@@ -869,16 +872,11 @@ function CarsAdmin() {
             disabled={cats.isError}
           />
         </label>
-        <label className="block text-sm text-muted-foreground">
-          Photo
-          <input
-            name="image"
-            type="file"
-            accept="image/*"
-            className="mt-1 block w-full text-sm file:mr-3 file:rounded-full file:border-0 file:bg-secondary file:px-3 file:py-1.5 file:text-foreground"
-            disabled={cats.isError}
-          />
-        </label>
+        <CarPhotoPicker
+          value={selectedPhoto}
+          onChange={setSelectedPhoto}
+          disabled={busy || cats.isError}
+        />
         {msg && (
           <p role="status" className="text-sm text-primary">
             {msg}
