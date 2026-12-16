@@ -7,12 +7,21 @@
 
 ## Status
 
-Code-side fixes and the database migration (`drizzle/migrations/0008_security_hardening.sql`,
-mirrored in `supabase/setup.sql`) are **written in this repo but NOT yet applied to the
-live database**. Apply 0008 in the Supabase SQL editor together with deploying the app
-code (service-role `pending_checkouts` + webhook). Before applying, run the preflight
+Code-side fixes and the database migrations (`drizzle/migrations/0008_security_hardening.sql` +
+`0009_audit_concurrency_privacy.sql`, mirrored in `supabase/setup.sql`) are **written in this repo
+but NOT yet applied to the live database**. Apply 0008 then 0009 in the Supabase SQL editor together
+with deploying the app code (service-role `pending_checkouts` + webhook), following
+**`RELEASE_RUNBOOK.md`** step by step (preflight queries, `VALIDATE` the `NOT VALID` constraints,
+secret rotation, live admin-row check, full page-by-page smoke test, 500+ pagination test on a
+throwaway project via `supabase/test-seed-500.sql`). Before applying, run the preflight
 queries in the migration header notes (duplicate razorpay ids, orphan orders, dirty
 profiles) — CHECK/FK constraints were added `NOT VALID`, so validate them after cleanup.
+
+Update (audit fix pass): pagination/search/counts, storage cleanup, audit log + optimistic
+concurrency (0009), profile-email/order-money locks, has_role hardening, masked customer PII,
+and UX/a11y fixes are implemented in code + 0009. Items d (schema source-of-truth), h (secret
+rotation), and the live-application halves of a/b/e/g remain open until the runbook is executed
+against the live project — the checklist boxes below stay unchecked until then.
 
 ## Copy-paste prompt
 

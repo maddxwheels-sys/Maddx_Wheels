@@ -149,6 +149,52 @@ export const Route = createFileRoute("/api/webhooks/razorpay")({
             return Response.json({ error: "Internal error" }, { status: 500 });
           }
 
+          // Webhook-placed orders previously got no confirmation email (only
+          // the verify path sent one). Send it here, best-effort.
+          try {
+            const { data: orderRow } = await supabaseAdmin
+              .from("orders")
+              .select(
+                "order_number, created_at, total, payment_status, razorpay_payment_id, full_name, phone, address, city, state, postal_code, user_id",
+              )
+              .eq("id", orderId)
+              .maybeSingle();
+            if (orderRow) {
+              const { data: orderItems } = await supabaseAdmin
+                .from("order_items")
+                .select("car_name, image_url, unit_price, quantity")
+                .eq("order_id", orderId);
+              const { data: customer } = await supabaseAdmin
+                .from("profiles")
+                .select("email")
+                .eq("id", orderRow.user_id)
+                .maybeSingle();
+              const { sendOrderConfirmationEmails } = await import("@/lib/email.server");
+              await sendOrderConfirmationEmails({
+                orderNumber: orderRow.order_number,
+                createdAt: orderRow.created_at,
+                total: Number(orderRow.total),
+                paymentStatus: orderRow.payment_status,
+                razorpayPaymentId: orderRow.razorpay_payment_id ?? paymentId,
+                customerName: orderRow.full_name,
+                customerEmail: customer?.email ?? "",
+                phone: orderRow.phone,
+                address: orderRow.address,
+                city: orderRow.city,
+                state: orderRow.state,
+                postalCode: orderRow.postal_code,
+                items: (orderItems ?? []).map((item) => ({
+                  car_name: item.car_name,
+                  image_url: item.image_url,
+                  unit_price: Number(item.unit_price),
+                  quantity: item.quantity,
+                })),
+              });
+            }
+          } catch (emailError) {
+            console.error("Failed to send webhook order confirmation emails:", emailError);
+          }
+
           return Response.json({ ok: true, orderId });
         } catch (error) {
           console.error("Razorpay webhook handler failed:", error);

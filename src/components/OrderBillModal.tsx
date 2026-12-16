@@ -1,9 +1,10 @@
-import { useEffect, useState } from "react";
+import { useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Printer, X } from "lucide-react";
 import type { OrderWithItems } from "@/lib/commerce";
 import { formatINR } from "@/lib/format";
 import { ImageLightbox } from "@/components/ImageLightbox";
+import { useModal } from "@/hooks/use-modal";
 
 type OrderBillModalProps = {
   order: OrderWithItems;
@@ -12,19 +13,17 @@ type OrderBillModalProps = {
 };
 
 export function OrderBillModal({ order, customerEmail, onClose }: OrderBillModalProps) {
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [onClose]);
+  const ref = useRef<HTMLDivElement>(null);
+  useModal(ref, onClose);
 
   const totalItems = order.items.reduce((sum, item) => sum + item.quantity, 0);
   const [previewImage, setPreviewImage] = useState<{ url: string; name: string } | null>(null);
+  const [failedImages, setFailedImages] = useState<ReadonlySet<string>>(new Set());
 
   return createPortal(
     <div
+      ref={ref}
+      tabIndex={-1}
       role="dialog"
       aria-modal="true"
       aria-labelledby={`bill-title-${order.id}`}
@@ -70,27 +69,44 @@ export function OrderBillModal({ order, customerEmail, onClose }: OrderBillModal
                 className="h-12 w-12 rounded-full object-cover ring-2 ring-red-600"
               />
               <div>
-                <h2 id={`bill-title-${order.id}`} className="font-display text-2xl tracking-wide text-neutral-900 sm:text-3xl">
+                <h2
+                  id={`bill-title-${order.id}`}
+                  className="font-display text-2xl tracking-wide text-neutral-900 sm:text-3xl"
+                >
                   MADDX<span className="text-red-600">WHEELS</span>
                 </h2>
-                <p className="text-xs text-neutral-500">Chennai · Hot Wheels, Die-cast &amp; RC Cars</p>
-                <p className="text-xs text-neutral-500">WhatsApp: +91 75388 14239 · @maddx_wheels_chennai</p>
+                <p className="text-xs text-neutral-500">
+                  Chennai · Hot Wheels, Die-cast &amp; RC Cars
+                </p>
+                <p className="text-xs text-neutral-500">
+                  WhatsApp: +91 75388 14239 · @maddx_wheels_chennai
+                </p>
               </div>
             </div>
             <div className="text-left sm:text-right">
-              <p className="text-xs font-semibold uppercase tracking-widest text-neutral-500">Invoice / Packing Slip</p>
-              <p className="mt-1 font-display text-2xl text-neutral-900">Order #{order.order_number}</p>
-              <p className="text-xs text-neutral-500">{new Date(order.created_at).toLocaleString("en-IN")}</p>
+              <p className="text-xs font-semibold uppercase tracking-widest text-neutral-500">
+                Invoice / Packing Slip
+              </p>
+              <p className="mt-1 font-display text-2xl text-neutral-900">
+                Order #{order.order_number}
+              </p>
+              <p className="text-xs text-neutral-500">
+                {new Date(order.created_at).toLocaleString("en-IN")}
+              </p>
             </div>
           </div>
 
           {/* Customer & Order Meta */}
           <div className="mt-5 grid gap-4 rounded-xl bg-neutral-50 p-4 text-sm sm:grid-cols-2">
             <div>
-              <p className="text-[11px] font-semibold uppercase tracking-wider text-neutral-500">Deliver To</p>
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-neutral-500">
+                Deliver To
+              </p>
               <p className="mt-1 font-semibold text-neutral-900">{order.full_name}</p>
               <p className="text-neutral-700">{order.phone}</p>
-              {customerEmail && <p className="break-all text-xs text-neutral-500">{customerEmail}</p>}
+              {customerEmail && (
+                <p className="break-all text-xs text-neutral-500">{customerEmail}</p>
+              )}
               <p className="mt-2 leading-5 text-neutral-700">
                 {order.address}
                 <br />
@@ -98,16 +114,22 @@ export function OrderBillModal({ order, customerEmail, onClose }: OrderBillModal
               </p>
             </div>
             <div className="sm:text-right">
-              <p className="text-[11px] font-semibold uppercase tracking-wider text-neutral-500">Order Details</p>
+              <p className="text-[11px] font-semibold uppercase tracking-wider text-neutral-500">
+                Order Details
+              </p>
               <p className="mt-1 text-neutral-700">
                 Status: <strong className="text-neutral-900">{order.status}</strong>
               </p>
               <p className="text-neutral-700">
-                Payment: <strong className="text-neutral-900">{order.payment_status}</strong> ({order.payment_method})
+                Payment: <strong className="text-neutral-900">{order.payment_status}</strong> (
+                {order.payment_method})
               </p>
               {order.razorpay_payment_id && (
                 <p className="break-all text-xs text-neutral-600">
-                  Payment ID: <strong className="font-mono text-neutral-900">{order.razorpay_payment_id}</strong>
+                  Payment ID:{" "}
+                  <strong className="font-mono text-neutral-900">
+                    {order.razorpay_payment_id}
+                  </strong>
                 </p>
               )}
               <p className="text-neutral-700">
@@ -118,24 +140,34 @@ export function OrderBillModal({ order, customerEmail, onClose }: OrderBillModal
 
           {/* Items with images */}
           <div className="mt-6">
-            <p className="text-[11px] font-semibold uppercase tracking-wider text-neutral-500">Ordered Cars</p>
+            <p className="text-[11px] font-semibold uppercase tracking-wider text-neutral-500">
+              Ordered Cars
+            </p>
             <div className="mt-3 divide-y divide-neutral-200 rounded-xl border border-neutral-200">
               {order.items.map((item) => (
-                <div
-                  key={item.id}
-                  className="flex items-center gap-3 p-3 sm:gap-4 sm:p-4"
-                >
+                <div key={item.id} className="flex items-center gap-3 p-3 sm:gap-4 sm:p-4">
                   <div className="h-16 w-16 shrink-0 overflow-hidden rounded-lg border border-neutral-200 bg-neutral-100 sm:h-20 sm:w-20">
-                    {item.image_url ? (
+                    {item.image_url && !failedImages.has(item.id) ? (
                       <button
                         type="button"
-                        onClick={() => setPreviewImage({ url: item.image_url!, name: item.car_name })}
+                        onClick={() =>
+                          setPreviewImage({ url: item.image_url!, name: item.car_name })
+                        }
                         aria-label={`View full photo of ${item.car_name}`}
                         className="block h-full w-full cursor-zoom-in"
                       >
                         <img
                           src={item.image_url}
                           alt={item.car_name}
+                          loading="lazy"
+                          decoding="async"
+                          onError={() =>
+                            setFailedImages((prev) => {
+                              const next = new Set(prev);
+                              next.add(item.id);
+                              return next;
+                            })
+                          }
                           className="h-full w-full object-cover"
                         />
                       </button>
@@ -146,7 +178,9 @@ export function OrderBillModal({ order, customerEmail, onClose }: OrderBillModal
                     )}
                   </div>
                   <div className="min-w-0 flex-1">
-                    <p className="font-semibold leading-snug text-neutral-900 sm:text-base">{item.car_name}</p>
+                    <p className="font-semibold leading-snug text-neutral-900 sm:text-base">
+                      {item.car_name}
+                    </p>
                     <p className="mt-1 text-xs text-neutral-500 sm:text-sm">
                       {formatINR(item.unit_price)} × {item.quantity}
                     </p>
@@ -161,7 +195,9 @@ export function OrderBillModal({ order, customerEmail, onClose }: OrderBillModal
 
           {/* Total */}
           <div className="mt-6 flex items-center justify-between border-t-2 border-neutral-900 pt-4">
-            <span className="text-base font-semibold uppercase tracking-wide text-neutral-700">Grand Total</span>
+            <span className="text-base font-semibold uppercase tracking-wide text-neutral-700">
+              Grand Total
+            </span>
             <strong className="font-display text-3xl text-red-600">{formatINR(order.total)}</strong>
           </div>
 

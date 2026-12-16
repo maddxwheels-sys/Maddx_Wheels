@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { isProfileComplete, profileSchema } from "@/lib/commerce";
+import { isProfileComplete, profileFieldErrors, profileSchema } from "@/lib/commerce";
 
 const validProfile = {
   full_name: "Aravinth Rajan",
@@ -25,5 +25,12 @@ describe("customer delivery details", () => {
 
   it("treats an incomplete saved profile as not ready to order", () => {
     expect(isProfileComplete(null)).toBe(false);
+  });
+  it("reports per-field errors for the profile form", () => {
+    const errors = profileFieldErrors({ ...validProfile, postal_code: "60001", phone: "123" });
+    expect(errors.postal_code).toBeTruthy();
+    expect(errors.phone).toBeTruthy();
+    expect(errors.full_name).toBeUndefined();
+    expect(profileFieldErrors(validProfile)).toEqual({});
   });
 });

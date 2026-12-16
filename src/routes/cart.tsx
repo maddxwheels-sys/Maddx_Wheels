@@ -6,7 +6,7 @@ import { SiteHeader } from "@/components/SiteHeader";
 import { useCart } from "@/components/CartProvider";
 import { sessionQuery } from "@/lib/commerce";
 import { createCheckoutOrder, verifyCheckoutPayment } from "@/lib/razorpay.functions";
-import { carsQuery } from "@/lib/shop";
+import { fetchCarsByIds } from "@/lib/shop";
 import { formatINR } from "@/lib/format";
 
 type RazorpayResponse = {
@@ -35,7 +35,9 @@ function loadRazorpayScript(): Promise<void> {
       (script ?? existing)?.remove();
       reject(new Error("Could not load Razorpay checkout."));
     }, 10000);
-    existing = document.querySelector<HTMLScriptElement>('script[src="https://checkout.razorpay.com/v1/checkout.js"]');
+    existing = document.querySelector<HTMLScriptElement>(
+      'script[src="https://checkout.razorpay.com/v1/checkout.js"]',
+    );
     if (existing) {
       if (window.Razorpay) {
         clearTimeout(timeout);
@@ -81,7 +83,10 @@ export const Route = createFileRoute("/cart")({
   head: () => ({
     meta: [
       { title: "Your cart — Maddx Wheels" },
-      { name: "description", content: "Review your Maddx Wheels cars and place your online-payment order." },
+      {
+        name: "description",
+        content: "Review your Maddx Wheels cars and place your online-payment order.",
+      },
       { property: "og:title", content: "Your Maddx Wheels cart" },
       { property: "og:description", content: "Review your selected die-cast and RC cars." },
       { property: "og:type", content: "website" },
@@ -98,7 +103,16 @@ function CartPage() {
   const qc = useQueryClient();
   const session = useQuery(sessionQuery);
   const user = session.data?.user;
-  const cars = useQuery(carsQuery);
+  // Reconcile against ONLY the cars in the cart (not the whole catalog).
+  const cartCarIds = cart.lines
+    .map((l) => l.car_id)
+    .sort()
+    .join(",");
+  const cars = useQuery({
+    queryKey: ["cart-cars", cartCarIds],
+    queryFn: () => fetchCarsByIds(cartCarIds ? cartCarIds.split(",") : []),
+    enabled: cart.loaded,
+  });
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [placed, setPlaced] = useState(false);
@@ -117,10 +131,16 @@ function CartPage() {
 
   async function checkout() {
     if (busyRef.current) return;
-    if (!user) { await navigate({ to: "/account", search: { next: "cart" } }); return; }
+    if (!user) {
+      await navigate({ to: "/account", search: { next: "cart" } });
+      return;
+    }
     // Reconcile against fresh car data FIRST, then snapshot items from the result.
     const lines = cars.data ? cart.reconcile(cars.data) : cart.lines;
-    if (lines.length === 0) { setError("Your cart is empty."); return; }
+    if (lines.length === 0) {
+      setError("Your cart is empty.");
+      return;
+    }
     const items = lines.map((line) => ({ car_id: line.car_id, quantity: line.quantity }));
     busyRef.current = true;
     setBusy(true);
@@ -133,7 +153,14 @@ function CartPage() {
       const orderRes = await createCheckoutOrder({ data: { items } });
       if (!orderRes.ok) {
         finishBusy();
-        await navigate({ to: "/account", search: { next: "cart" } });
+        // Explain WHY (incomplete delivery profile) instead of a silent bounce.
+        try {
+          sessionStorage.setItem("maddx-profile-incomplete", "1");
+        } catch {
+          // Navigation below still lands on the profile form.
+        }
+        setError("Please save your delivery details first — then return to checkout.");
+        await navigate({ to: "/account", search: { next: "cart", tab: "profile" } });
         return;
       }
 
@@ -150,27 +177,45 @@ function CartPage() {
         prefill: orderRes.prefill,
         theme: { color: "#e11d48" },
         modal: {
-          ondismiss: () => { if (!verifyBusyRef.current) finishBusy(); },
+          ondismiss: () => {
+            if (!verifyBusyRef.current) finishBusy();
+          },
         },
         handler: async (payment: RazorpayResponse) => {
           if (verifyBusyRef.current) return;
           verifyBusyRef.current = true;
           try {
-            const verifyRes = await verifyCheckoutPayment({ data: { ...payment, items } });
+            const verifyRes = await Promise.race([
+              verifyCheckoutPayment({ data: { ...payment, items } }),
+              new Promise<never>((_, reject) =>
+                setTimeout(
+                  () =>
+                    reject(
+                      new Error(
+                        "Payment verification is taking too long. If money was deducted, keep your payment ID and contact support — your order will be confirmed from the payment record.",
+                      ),
+                    ),
+                  45000,
+                ),
+              ),
+            ]);
             if (verifyRes?.ok === true) {
               const displayOrder = verifyRes.orderNumber ?? verifyRes.orderId;
               if (displayOrder != null) setPlacedOrderId(String(displayOrder));
               cart.clear();
               setPlaced(true);
               qc.invalidateQueries({ queryKey: ["my-orders", user.id] });
-              qc.invalidateQueries({ queryKey: carsQuery.queryKey });
+              qc.invalidateQueries({ queryKey: ["cars-page"] });
+              qc.invalidateQueries({ queryKey: ["home-cars"] });
             } else {
               setError("Payment verification failed. Contact support if any amount was deducted.");
             }
           } catch (err) {
             const message = err instanceof Error ? err.message : "";
             if (/unauthorized|invalid token/i.test(message)) {
-              setError("Your session expired after payment — please sign in again and contact support if the amount was deducted.");
+              setError(
+                "Your session expired after payment — please sign in again and contact support if the amount was deducted.",
+              );
               try {
                 sessionStorage.setItem("maddx-payment-expired", "1");
               } catch {
@@ -208,54 +253,170 @@ function CartPage() {
     <main className="min-h-screen bg-background text-foreground">
       <SiteHeader />
       <div className="mx-auto max-w-5xl px-4 py-8 sm:px-6 sm:py-12">
-        <p className="text-xs font-semibold uppercase tracking-[0.25em] text-primary">Your selection</p>
+        <p className="text-xs font-semibold uppercase tracking-[0.25em] text-primary">
+          Your selection
+        </p>
         <h1 className="mt-1 font-display text-4xl sm:text-5xl">Shopping cart</h1>
         {placed ? (
           <section className="mt-8 rounded-3xl border border-primary bg-card p-6 text-center sm:p-10">
             <h2 className="font-display text-3xl">Order confirmed ✓</h2>
-            <p className="mx-auto mt-3 max-w-md text-sm leading-6 text-muted-foreground">Your payment is verified and your order is confirmed. You can track it in your account.</p>
-            <Link to="/account" search={{}} className="mt-6 inline-block rounded-full bg-primary px-6 py-3 text-sm font-semibold text-primary-foreground">View my order</Link>
+            {placedOrderId && (
+              <p className="mt-2 text-sm font-semibold text-primary">Order #{placedOrderId}</p>
+            )}
+            <p className="mx-auto mt-3 max-w-md text-sm leading-6 text-muted-foreground">
+              Your payment is verified and your order is confirmed. You can track it in your
+              account.
+            </p>
+            <Link
+              to="/account"
+              search={{}}
+              className="mt-6 inline-block rounded-full bg-primary px-6 py-3 text-sm font-semibold text-primary-foreground"
+            >
+              View my order
+            </Link>
           </section>
         ) : cart.lines.length === 0 ? (
           <section className="mt-8 rounded-2xl border border-dashed border-border p-10 text-center">
             <p className="text-muted-foreground">Your cart is empty.</p>
-            <Link to="/" hash="cars" search={{}} className="mt-5 inline-block rounded-full bg-primary px-6 py-3 text-sm font-semibold text-primary-foreground">Explore cars</Link>
+            <Link
+              to="/"
+              hash="cars"
+              search={{}}
+              className="mt-5 inline-block rounded-full bg-primary px-6 py-3 text-sm font-semibold text-primary-foreground"
+            >
+              Explore cars
+            </Link>
           </section>
         ) : (
           <div className="mt-8 grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_330px]">
-            <ul className="space-y-3">{cart.lines.map((line) => {
-              const rawStockCap = carsById.get(line.car_id)?.quantity;
-              const stockCap = typeof rawStockCap === "number" && Number.isFinite(rawStockCap) ? Math.floor(rawStockCap) : 20;
-              return (
-              <li key={line.car_id} className="grid grid-cols-[80px_minmax(0,1fr)] gap-3 rounded-2xl border border-border bg-card p-3 sm:grid-cols-[104px_minmax(0,1fr)_auto] sm:items-center sm:gap-4">
-                <div className="aspect-square overflow-hidden rounded-xl bg-secondary">{line.image_url && <img src={line.image_url} alt={line.name} className="h-full w-full object-cover" />}</div>
-                <div className="min-w-0"><h2 className="font-semibold leading-tight">{line.name}</h2><p className="mt-1 text-sm text-primary">{formatINR(line.price)}</p><p className="mt-1 text-xs text-muted-foreground">{line.stock}</p></div>
-                <div className="col-span-2 flex items-center justify-between gap-3 sm:col-span-1 sm:flex-col sm:items-end">
-                  <div className="flex items-center rounded-full border border-border">
-                    <button aria-label={`Reduce ${line.name} quantity`} disabled={busy} onClick={() => cart.setQuantity(line.car_id, line.quantity - 1)} className="p-2.5 disabled:cursor-not-allowed disabled:opacity-40"><Minus className="h-4 w-4" /></button>
-                    <span className="w-7 text-center text-sm">{line.quantity}</span>
-                    <button aria-label={`Increase ${line.name} quantity`} disabled={busy || line.quantity >= Math.min(20, stockCap)} onClick={() => cart.setQuantity(line.car_id, line.quantity + 1, stockCap)} className="p-2.5 disabled:cursor-not-allowed disabled:opacity-40"><Plus className="h-4 w-4" /></button>
-                  </div>
-                  <button aria-label={`Remove ${line.name}`} disabled={busy} onClick={() => cart.remove(line.car_id)} className="p-2 text-muted-foreground hover:text-destructive disabled:cursor-not-allowed disabled:opacity-40"><Trash2 className="h-4 w-4" /></button>
-                </div>
-              </li>
-              );
-            })}</ul>
+            <ul className="space-y-3">
+              {cart.lines.map((line) => {
+                const rawStockCap = carsById.get(line.car_id)?.quantity;
+                const stockCap =
+                  typeof rawStockCap === "number" && Number.isFinite(rawStockCap)
+                    ? Math.floor(rawStockCap)
+                    : 20;
+                return (
+                  <li
+                    key={line.car_id}
+                    className="grid grid-cols-[80px_minmax(0,1fr)] gap-3 rounded-2xl border border-border bg-card p-3 sm:grid-cols-[104px_minmax(0,1fr)_auto] sm:items-center sm:gap-4"
+                  >
+                    <div className="aspect-square overflow-hidden rounded-xl bg-secondary">
+                      {line.image_url && (
+                        <img
+                          src={line.image_url}
+                          alt={line.name}
+                          className="h-full w-full object-cover"
+                        />
+                      )}
+                    </div>
+                    <div className="min-w-0">
+                      <h2 className="font-semibold leading-tight">{line.name}</h2>
+                      <p className="mt-1 text-sm text-primary">{formatINR(line.price)}</p>
+                      <p className="mt-1 text-xs text-muted-foreground">{line.stock}</p>
+                    </div>
+                    <div className="col-span-2 flex items-center justify-between gap-3 sm:col-span-1 sm:flex-col sm:items-end">
+                      <div className="flex items-center rounded-full border border-border">
+                        <button
+                          aria-label={`Reduce ${line.name} quantity`}
+                          disabled={busy}
+                          onClick={() => {
+                            if (
+                              line.quantity <= 1 &&
+                              !confirm(`Remove ${line.name} from your cart?`)
+                            )
+                              return;
+                            cart.setQuantity(line.car_id, line.quantity - 1);
+                          }}
+                          className="grid min-h-11 w-11 place-items-center disabled:cursor-not-allowed disabled:opacity-40"
+                        >
+                          <Minus className="h-4 w-4" />
+                        </button>
+                        <span
+                          aria-live="polite"
+                          aria-label={`Quantity ${line.quantity}`}
+                          className="w-7 text-center text-sm"
+                        >
+                          {line.quantity}
+                        </span>
+                        <button
+                          aria-label={`Increase ${line.name} quantity`}
+                          disabled={busy || line.quantity >= Math.min(20, stockCap)}
+                          onClick={() => cart.setQuantity(line.car_id, line.quantity + 1, stockCap)}
+                          className="grid min-h-11 w-11 place-items-center disabled:cursor-not-allowed disabled:opacity-40"
+                        >
+                          <Plus className="h-4 w-4" />
+                        </button>
+                      </div>
+                      <button
+                        aria-label={`Remove ${line.name}`}
+                        disabled={busy}
+                        onClick={() => {
+                          if (confirm(`Remove ${line.name} from your cart?`))
+                            cart.remove(line.car_id);
+                        }}
+                        className="grid min-h-11 w-11 place-items-center text-muted-foreground hover:text-destructive disabled:cursor-not-allowed disabled:opacity-40"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    </div>
+                  </li>
+                );
+              })}
+            </ul>
             <aside className="rounded-2xl border border-border bg-card p-5 lg:sticky lg:top-24">
               {cars.isError && (
-                <div role="alert" className="mb-4 rounded-xl border border-destructive/40 bg-destructive/10 p-3 text-sm text-destructive">
+                <div
+                  role="alert"
+                  className="mb-4 rounded-xl border border-destructive/40 bg-destructive/10 p-3 text-sm text-destructive"
+                >
                   <p>Could not load the latest car details. Prices and stock may be out of date.</p>
-                  <button type="button" onClick={() => void cars.refetch()} className="mt-2 rounded-full border border-destructive/40 px-3 py-1 text-xs font-semibold hover:bg-destructive/10">Retry</button>
+                  <button
+                    type="button"
+                    onClick={() => void cars.refetch()}
+                    className="mt-2 rounded-full border border-destructive/40 px-3 py-1 text-xs font-semibold hover:bg-destructive/10"
+                  >
+                    Retry
+                  </button>
                 </div>
               )}
               <h2 className="font-display text-2xl">Order summary</h2>
-              <div className="mt-4 flex justify-between text-sm"><span className="text-muted-foreground">{cart.count} item{cart.count === 1 ? "" : "s"}</span><span>{formatINR(cart.total)}</span></div>
-              <div className="mt-3 flex justify-between border-t border-border pt-3 text-lg font-semibold"><span>Total</span><span>{formatINR(cart.total)}</span></div>
-              <p className="mt-4 rounded-xl bg-secondary p-3 text-xs leading-5 text-muted-foreground">Secure online payment via <strong className="text-foreground">Razorpay</strong> (UPI, Cards, NetBanking &amp; Wallets).</p>
-              {error && <p role="alert" className="mt-3 text-sm text-destructive">{error}</p>}
-              {session.isError && <p className="mt-3 text-sm text-destructive">Your session could not be loaded. Please refresh the page or sign in again.</p>}
-              <button onClick={checkout} disabled={busy || session.isLoading || session.isError || cars.isLoading || cars.isError} className="mt-5 w-full rounded-full bg-primary px-5 py-3 text-sm font-semibold text-primary-foreground disabled:opacity-60">{busy ? "Processing…" : user ? "Pay & place order" : "Sign in to place order"}</button>
-              <p className="mt-3 text-center text-xs text-muted-foreground">Delivery details are required before checkout.</p>
+              <div className="mt-4 flex justify-between text-sm">
+                <span className="text-muted-foreground">
+                  {cart.count} item{cart.count === 1 ? "" : "s"}
+                </span>
+                <span>{formatINR(cart.total)}</span>
+              </div>
+              <div className="mt-3 flex justify-between border-t border-border pt-3 text-lg font-semibold">
+                <span>Total</span>
+                <span>{formatINR(cart.total)}</span>
+              </div>
+              <p className="mt-4 rounded-xl bg-secondary p-3 text-xs leading-5 text-muted-foreground">
+                Secure online payment via <strong className="text-foreground">Razorpay</strong>{" "}
+                (UPI, Cards, NetBanking &amp; Wallets).
+              </p>
+              {error && (
+                <p role="alert" className="mt-3 text-sm text-destructive">
+                  {error}
+                </p>
+              )}
+              {session.isError && (
+                <p className="mt-3 text-sm text-destructive">
+                  Your session could not be loaded. Please refresh the page or sign in again.
+                </p>
+              )}
+              <button
+                onClick={checkout}
+                disabled={
+                  busy || session.isLoading || session.isError || cars.isLoading || cars.isError
+                }
+                className="mt-5 w-full rounded-full bg-primary px-5 py-3 text-sm font-semibold text-primary-foreground disabled:opacity-60"
+              >
+                {busy ? "Processing…" : user ? "Pay & place order" : "Sign in to place order"}
+              </button>
+              <p className="mt-3 text-center text-xs text-muted-foreground">
+                Delivery details are required before checkout.
+              </p>
             </aside>
           </div>
         )}

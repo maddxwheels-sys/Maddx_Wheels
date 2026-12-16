@@ -18,6 +18,7 @@ export type Database = {
         Row: {
           category_id: string | null
           created_at: string
+          created_by: string | null
           description: string | null
           id: string
           image_url: string | null
@@ -25,11 +26,14 @@ export type Database = {
           price: number
           quantity: number
           stock: string
+          updated_at: string
+          updated_by: string | null
         }
         ComputedFields: never
         Insert: {
           category_id?: string | null
           created_at?: string
+          created_by?: string | null
           description?: string | null
           id?: string
           image_url?: string | null
@@ -37,10 +41,13 @@ export type Database = {
           price?: number
           quantity?: number
           stock?: string
+          updated_at?: string
+          updated_by?: string | null
         }
         Update: {
           category_id?: string | null
           created_at?: string
+          created_by?: string | null
           description?: string | null
           id?: string
           image_url?: string | null
@@ -48,6 +55,8 @@ export type Database = {
           price?: number
           quantity?: number
           stock?: string
+          updated_at?: string
+          updated_by?: string | null
         }
         Relationships: [
           {
@@ -62,25 +71,34 @@ export type Database = {
       categories: {
         Row: {
           created_at: string
+          created_by: string | null
           id: string
           image_url: string | null
           name: string
           sort_order: number
+          updated_at: string
+          updated_by: string | null
         }
         ComputedFields: never
         Insert: {
           created_at?: string
+          created_by?: string | null
           id?: string
           image_url?: string | null
           name: string
           sort_order?: number
+          updated_at?: string
+          updated_by?: string | null
         }
         Update: {
           created_at?: string
+          created_by?: string | null
           id?: string
           image_url?: string | null
           name?: string
           sort_order?: number
+          updated_at?: string
+          updated_by?: string | null
         }
         Relationships: []
       }

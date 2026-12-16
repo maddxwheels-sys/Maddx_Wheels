@@ -120,6 +120,15 @@ export const createCheckoutOrder = createServerFn({ method: "POST" })
     // The order is only usable once its pending row (authoritative items/amount) exists.
     try {
       const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+      // Best-effort hygiene: drop consumed/expired pending rows so the table
+      // doesn't grow forever (30-min expiry is enforced in the RPC/verify).
+      try {
+        const cutoff = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString();
+        await supabaseAdmin.from("pending_checkouts").delete().not("consumed_at", "is", null);
+        await supabaseAdmin.from("pending_checkouts").delete().lt("created_at", cutoff);
+      } catch {
+        // Cleanup failure must never block a checkout.
+      }
       const { error: pendingError } = await supabaseAdmin.from("pending_checkouts").insert({
         razorpay_order_id: order.orderId,
         user_id: context.userId,
@@ -134,7 +143,12 @@ export const createCheckoutOrder = createServerFn({ method: "POST" })
         throw new Error("Payment provider error");
       }
     } catch (error) {
-      if (error instanceof Error && (error.message === "Payment provider error" || error.message.startsWith("Database migration"))) throw error;
+      if (
+        error instanceof Error &&
+        (error.message === "Payment provider error" ||
+          error.message.startsWith("Database migration"))
+      )
+        throw error;
       if (error instanceof Error && error.message.includes("SUPABASE_SERVICE_ROLE_KEY")) {
         throw new Error("Server is missing SUPABASE_SERVICE_ROLE_KEY.");
       }
@@ -224,7 +238,11 @@ export const verifyCheckoutPayment = createServerFn({ method: "POST" })
       // order for this payment can be returned (idempotent retry).
       const existingOrder = await existingOrderForUser();
       if (existingOrder) {
-        return { ok: true as const, orderId: existingOrder.id, orderNumber: existingOrder.order_number };
+        return {
+          ok: true as const,
+          orderId: existingOrder.id,
+          orderNumber: existingOrder.order_number,
+        };
       }
       throw new Error("Payment verification failed. Contact support if any amount was deducted.");
     }
@@ -239,7 +257,11 @@ export const verifyCheckoutPayment = createServerFn({ method: "POST" })
     if (pending.consumed_at !== null) {
       const existingOrder = await existingOrderForUser();
       if (existingOrder) {
-        return { ok: true as const, orderId: existingOrder.id, orderNumber: existingOrder.order_number };
+        return {
+          ok: true as const,
+          orderId: existingOrder.id,
+          orderNumber: existingOrder.order_number,
+        };
       }
       throw new Error("Payment verification failed. Contact support if any amount was deducted.");
     }
@@ -326,14 +348,20 @@ export const verifyCheckoutPayment = createServerFn({ method: "POST" })
       // return the existing order instead of stranding a paid customer.
       const existingOrder = await existingOrderForUser();
       if (existingOrder) {
-        return { ok: true as const, orderId: existingOrder.id, orderNumber: existingOrder.order_number };
+        return {
+          ok: true as const,
+          orderId: existingOrder.id,
+          orderNumber: existingOrder.order_number,
+        };
       }
       console.error("place_paid_order failed:", error);
       throw new Error("Payment verification failed. Contact support if any amount was deducted.");
     }
     const { data: orderRow } = await supabaseAdmin
       .from("orders")
-      .select("order_number, created_at, total, payment_status, razorpay_payment_id, full_name, phone, address, city, state, postal_code")
+      .select(
+        "order_number, created_at, total, payment_status, razorpay_payment_id, full_name, phone, address, city, state, postal_code",
+      )
       .eq("id", orderId)
       .maybeSingle();
 
