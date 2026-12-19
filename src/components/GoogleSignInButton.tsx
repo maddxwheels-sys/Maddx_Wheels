@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { supabase } from "@/integrations/supabase/client";
+import { markLoginPending } from "@/lib/welcome";
 
 export function GoogleSignInButton({ next }: { next?: "cart" | undefined }) {
   const [busy, setBusy] = useState(false);
@@ -38,6 +39,7 @@ export function GoogleSignInButton({ next }: { next?: "cart" | undefined }) {
         return;
       }
       redirecting = true;
+      markLoginPending();
       // If navigation never happens (blocked redirect / back-cache restore), re-enable.
       if (timeoutRef.current) clearTimeout(timeoutRef.current);
       timeoutRef.current = setTimeout(() => {

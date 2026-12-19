@@ -91,9 +91,20 @@ export const requireSupabaseAuth = createMiddleware({ type: 'function' }).server
       }
     );
 
-    const { data, error } = await supabase.auth.getClaims(token);
+    let { data, error } = await supabase.auth.getClaims(token);
     if (error || !data?.claims) {
-      throw new Error('Unauthorized: Invalid token');
+      // Local dev clock skew can make getClaims() reject a fresh token as expired.
+      // Verify directly against Supabase Auth (authoritative UTC clock + revocation).
+      const { data: userData, error: userError } = await supabase.auth.getUser(token);
+      if (userError || !userData?.user) {
+        throw new Error('Unauthorized: Invalid token');
+      }
+      const verified = await supabase.auth.getClaims(token, { allowExpired: true });
+      if (verified.error || !verified.data?.claims || verified.data.claims.sub !== userData.user.id) {
+        throw new Error('Unauthorized: Invalid token');
+      }
+      data = verified.data;
+      error = null;
     }
 
     if (!data.claims.sub) {

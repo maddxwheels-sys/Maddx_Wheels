@@ -5,6 +5,7 @@ import { Minus, Plus, Trash2 } from "lucide-react";
 import { SiteHeader } from "@/components/SiteHeader";
 import { useCart } from "@/components/CartProvider";
 import { sessionQuery } from "@/lib/commerce";
+import { supabase } from "@/integrations/supabase/client";
 import { createCheckoutOrder, verifyCheckoutPayment } from "@/lib/razorpay.functions";
 import { fetchCarsByIds } from "@/lib/shop";
 import { formatINR } from "@/lib/format";
@@ -150,7 +151,18 @@ function CartPage() {
       setBusy(false);
     };
     try {
-      const orderRes = await createCheckoutOrder({ data: { items } });
+      let orderRes: Awaited<ReturnType<typeof createCheckoutOrder>>;
+      try {
+        orderRes = await createCheckoutOrder({ data: { items } });
+      } catch (err) {
+        const message = err instanceof Error ? err.message : "";
+        if (!/unauthorized|invalid token/i.test(message)) throw err;
+        // Refresh once in case the cached access token just expired or rotated.
+        const { data: refreshed } = await supabase.auth.refreshSession();
+        if (!refreshed.session) throw err;
+        qc.setQueryData(["auth-session"], refreshed.session);
+        orderRes = await createCheckoutOrder({ data: { items } });
+      }
       if (!orderRes.ok) {
         finishBusy();
         // Explain WHY (incomplete delivery profile) instead of a silent bounce.
@@ -242,7 +254,15 @@ function CartPage() {
       const message = err instanceof Error ? err.message : "";
       finishBusy();
       if (/unauthorized|invalid token/i.test(message)) {
-        await navigate({ to: "/account", search: { next: "cart" } });
+        const { data: currentSession } = await supabase.auth.getSession();
+        if (!currentSession.session?.user) {
+          await qc.invalidateQueries({ queryKey: ["auth-session"] });
+          await navigate({ to: "/account", search: { next: "cart" } });
+          return;
+        }
+        setError(
+          "Your session could not be verified. Please sign out and sign in again, or check your device clock.",
+        );
         return;
       }
       setError(err instanceof Error ? err.message : "Could not start payment.");

@@ -77,6 +77,27 @@ async function computeExpectedTotalPaise(
   return Math.round(totalInr * 100);
 }
 
+async function getAuthoritativeNowMs(): Promise<number> {
+  const supabaseUrl = (
+    process.env["SUPABASE_URL"] || import.meta.env["VITE_SUPABASE_URL"]
+  )?.replace(/\/+$/, "");
+  const supabaseKey =
+    process.env["SUPABASE_PUBLISHABLE_KEY"] || import.meta.env["VITE_SUPABASE_PUBLISHABLE_KEY"];
+  if (!supabaseUrl || !supabaseKey) return Date.now();
+  try {
+    const res = await fetch(`${supabaseUrl}/auth/v1/health`, {
+      method: "GET",
+      headers: { apikey: supabaseKey },
+      signal: AbortSignal.timeout(5000),
+    });
+    const dateHeader = res.headers.get("date");
+    const parsed = dateHeader ? Date.parse(dateHeader) : NaN;
+    return Number.isFinite(parsed) ? parsed : Date.now();
+  } catch {
+    return Date.now();
+  }
+}
+
 export const createCheckoutOrder = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator((input: unknown) => cartItemsSchema.parse(input))
@@ -266,7 +287,19 @@ export const verifyCheckoutPayment = createServerFn({ method: "POST" })
       throw new Error("Payment verification failed. Contact support if any amount was deducted.");
     }
 
-    const pendingAgeMs = Date.now() - new Date(pending.created_at).getTime();
+    const pendingCreatedAtMs = new Date(pending.created_at).getTime();
+    if (!Number.isFinite(pendingCreatedAtMs)) {
+      console.error("Pending checkout has invalid created_at:", {
+        razorpay_order_id: data.razorpay_order_id,
+      });
+      throw new Error("Payment verification failed. Contact support if any amount was deducted.");
+    }
+    let pendingAgeMs = Date.now() - pendingCreatedAtMs;
+    if (pendingAgeMs > 30 * 60 * 1000 || pendingAgeMs < -5 * 60 * 1000) {
+      // Local clock skew can differ from Postgres now(); check Supabase's UTC Date header
+      // before rejecting (place_paid_order also enforces the 30-min window atomically in DB).
+      pendingAgeMs = (await getAuthoritativeNowMs()) - pendingCreatedAtMs;
+    }
     if (!Number.isFinite(pendingAgeMs) || pendingAgeMs > 30 * 60 * 1000) {
       console.error("Pending checkout expired:", {
         razorpay_order_id: data.razorpay_order_id,

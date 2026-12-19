@@ -8,14 +8,23 @@ import {
   Scripts,
   type ErrorComponentProps,
 } from "@tanstack/react-router";
-import { useEffect, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 
 import appCss from "../styles.css?url";
 import { CartProvider } from "@/components/CartProvider";
 import { FloatingCartBar } from "@/components/FloatingCartBar";
 import { WhatsAppButton } from "@/components/WhatsAppButton";
+import { WelcomeModal } from "@/components/WelcomeModal";
 import { supabase } from "@/integrations/supabase/client";
 import { Toaster } from "@/components/ui/sonner";
+import {
+  clearWelcomeState,
+  consumeLoginPending,
+  getWelcomedUid,
+  resolveLoginGreeting,
+  setWelcomedUid,
+  type LoginGreeting,
+} from "@/lib/welcome";
 
 function NotFoundComponent() {
   return (
@@ -129,14 +138,22 @@ function RootShell({ children }: { children: ReactNode }) {
 function RootComponent() {
   const { queryClient } = Route.useRouteContext();
   const router = useRouter();
+  const wasSignedInRef = useRef<boolean | null>(null);
+  const [greeting, setGreeting] = useState<LoginGreeting | null>(null);
+  const closeGreeting = useCallback(() => setGreeting(null), []);
 
   useEffect(() => {
+    let cancelled = false;
     let timeoutId: ReturnType<typeof setTimeout> | undefined;
     const { data: subscription } = supabase.auth.onAuthStateChange((event, session) => {
       // Defer Supabase/React Query work until the auth callback has finished.
       if (timeoutId) clearTimeout(timeoutId);
       timeoutId = setTimeout(() => {
+        if (cancelled) return;
         if (event === "SIGNED_OUT") {
+          clearWelcomeState();
+          wasSignedInRef.current = false;
+          setGreeting(null);
           queryClient.cancelQueries();
           queryClient.clear();
           queryClient.setQueryData(["auth-session"], null);
@@ -145,9 +162,48 @@ function RootComponent() {
         }
         router.invalidate();
         if (event === "SIGNED_IN" || event === "USER_UPDATED") queryClient.invalidateQueries();
+
+        if (!session?.user) {
+          if (event === "INITIAL_SESSION") wasSignedInRef.current = false;
+          return;
+        }
+
+        const loginPending = consumeLoginPending();
+        const wasSignedOut = wasSignedInRef.current === false;
+        wasSignedInRef.current = true;
+
+        const alreadyWelcomed = getWelcomedUid() === session.user.id;
+        const shouldGreet =
+          !alreadyWelcomed &&
+          (loginPending || (event === "SIGNED_IN" && wasSignedOut));
+
+        if (!alreadyWelcomed) {
+          setWelcomedUid(session.user.id);
+        }
+
+        if (shouldGreet) {
+          const authUser = session.user;
+          void (async () => {
+            let profile = null;
+            try {
+              const { data } = await supabase
+                .from("profiles")
+                .select("full_name,phone,address,city,state,postal_code,created_at,updated_at")
+                .eq("id", authUser.id)
+                .maybeSingle();
+              profile = data;
+            } catch {
+              // Still greet with auth metadata if profile lookup fails.
+            }
+            if (!cancelled) {
+              setGreeting(resolveLoginGreeting(authUser, profile));
+            }
+          })();
+        }
       }, 0);
     });
     return () => {
+      cancelled = true;
       if (timeoutId) clearTimeout(timeoutId);
       subscription.subscription.unsubscribe();
     };
@@ -160,6 +216,7 @@ function RootComponent() {
         <Outlet />
         <FloatingCartBar />
         <WhatsAppButton />
+        {greeting && <WelcomeModal greeting={greeting} onClose={closeGreeting} />}
         <Toaster richColors closeButton />
       </CartProvider>
     </QueryClientProvider>
