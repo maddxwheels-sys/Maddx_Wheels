@@ -6,7 +6,7 @@
 -- Orders/profiles pagination can't be seeded by pure SQL (FKs to auth.users);
 -- create 500+ test customers via the Auth API/admin in the throwaway project
 -- if you need order/profile volume. The in-repo unit suite
--- (src/test/pagination.test.ts) covers the same logic over 600 in-memory rows.
+-- (src/test/pagination.test.ts) covers the same logic over 600 in-memory frows.
 
 BEGIN;
 
