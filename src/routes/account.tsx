@@ -7,6 +7,7 @@ import { supabase } from "@/integrations/supabase/client";
 import {
   fetchIsAdmin,
   fetchOrdersPage,
+  getOrderPriceBreakdown,
   isProfileComplete,
   profileFieldErrors,
   sessionQuery,
@@ -338,11 +339,13 @@ function AccountPage() {
                         {orders.data.total} order{orders.data.total === 1 ? "" : "s"}
                       </p>
                       <div className="mt-4 grid gap-4 md:grid-cols-2">
-                        {orders.data.orders.map((order) => (
-                          <article
-                            key={order.id}
-                            className="rounded-2xl border border-border bg-card p-4 sm:p-5"
-                          >
+                        {orders.data.orders.map((order) => {
+                          const { subtotal, shipping, total } = getOrderPriceBreakdown(order);
+                          return (
+                            <article
+                              key={order.id}
+                              className="rounded-2xl border border-border bg-card p-4 sm:p-5"
+                            >
                             <div className="flex flex-wrap items-start justify-between gap-3">
                               <div>
                                 <h3 className="font-display text-2xl">
@@ -368,11 +371,27 @@ function AccountPage() {
                                 </li>
                               ))}
                             </ul>
+                            {shipping > 0 && (
+                              <div className="mt-3 space-y-1 border-t border-border/60 pt-3 text-xs text-muted-foreground">
+                                <div className="flex justify-between gap-4">
+                                  <span>Subtotal</span>
+                                  <span className="shrink-0 tabular-nums">
+                                    {formatINR(subtotal)}
+                                  </span>
+                                </div>
+                                <div className="flex justify-between gap-4">
+                                  <span>Shipping</span>
+                                  <span className="shrink-0 tabular-nums">
+                                    {formatINR(shipping)}
+                                  </span>
+                                </div>
+                              </div>
+                            )}
                             <div className="mt-4 flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3 text-sm">
                               <span className="text-muted-foreground">
                                 Online payment · {order.payment_status}
                               </span>
-                              <strong>{formatINR(order.total)}</strong>
+                              <strong className="tabular-nums">{formatINR(total)}</strong>
                             </div>
                             <button
                               type="button"
@@ -382,7 +401,8 @@ function AccountPage() {
                               View bill
                             </button>
                           </article>
-                        ))}
+                          );
+                        })}
                       </div>
                       <Pagination
                         page={ordersPage}

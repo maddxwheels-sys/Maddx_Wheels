@@ -3,7 +3,7 @@ import { z } from "zod";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import type { Database } from "@/integrations/supabase/types";
-import { isProfileComplete } from "@/lib/commerce";
+import { calculateOrderTotals, isProfileComplete } from "@/lib/commerce";
 import type { RazorpayPayment } from "./razorpay.server";
 
 const cartItemsSchema = z.object({
@@ -60,7 +60,7 @@ async function computeExpectedTotalPaise(
   }
 
   const carMap = new Map((cars ?? []).map((c) => [c.id, c]));
-  let totalInr = 0;
+  let subtotalInr = 0;
 
   for (const item of items) {
     const car = carMap.get(item.car_id);
@@ -71,10 +71,11 @@ async function computeExpectedTotalPaise(
     if (item.quantity > car.quantity) {
       throw new Error(`Only ${car.quantity} left for ${car.name}`);
     }
-    totalInr += Number(car.price) * item.quantity;
+    subtotalInr += Number(car.price) * item.quantity;
   }
 
-  return Math.round(totalInr * 100);
+  const { total } = calculateOrderTotals(subtotalInr, items.length);
+  return Math.round(total * 100);
 }
 
 async function getAuthoritativeNowMs(): Promise<number> {

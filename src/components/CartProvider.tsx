@@ -1,6 +1,7 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { Car } from "@/lib/shop";
 import { supabase } from "@/integrations/supabase/client";
+import { calculateOrderTotals } from "@/lib/commerce";
 
 export type CartLine = {
   car_id: string;
@@ -15,6 +16,8 @@ type CartContextValue = {
   loaded: boolean;
   lines: CartLine[];
   count: number;
+  subtotal: number;
+  shipping: number;
   total: number;
   lastAdded: string | null;
   add: (car: Car) => boolean;
@@ -126,12 +129,17 @@ export function CartProvider({ children }: { children: ReactNode }) {
     return () => subscription.unsubscribe();
   }, []);
 
-  const value = useMemo<CartContextValue>(
-    () => ({
+  const value = useMemo<CartContextValue>(() => {
+    const count = lines.reduce((sum, line) => sum + line.quantity, 0);
+    const rawSubtotal = lines.reduce((sum, line) => sum + line.price * line.quantity, 0);
+    const { subtotal, shipping, total } = calculateOrderTotals(rawSubtotal, count);
+    return {
       loaded,
       lines,
-      count: lines.reduce((sum, line) => sum + line.quantity, 0),
-      total: lines.reduce((sum, line) => sum + line.price * line.quantity, 0),
+      count,
+      subtotal,
+      shipping,
+      total,
       lastAdded,
       add: (car) => {
         if (!car || typeof car !== "object") return false;
@@ -249,9 +257,8 @@ export function CartProvider({ children }: { children: ReactNode }) {
         setLines(nextLines);
         return nextLines;
       },
-    }),
-    [lines, lastAdded, loaded],
-  );
+    };
+  }, [lines, lastAdded, loaded]);
 
   return <CartContext.Provider value={value}>{children}</CartContext.Provider>;
 }

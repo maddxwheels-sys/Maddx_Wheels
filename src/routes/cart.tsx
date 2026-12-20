@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import { Minus, Plus, Trash2 } from "lucide-react";
 import { SiteHeader } from "@/components/SiteHeader";
 import { useCart } from "@/components/CartProvider";
+import { useConfirm } from "@/components/ConfirmDialog";
 import { sessionQuery } from "@/lib/commerce";
 import { supabase } from "@/integrations/supabase/client";
 import { createCheckoutOrder, verifyCheckoutPayment } from "@/lib/razorpay.functions";
@@ -100,6 +101,7 @@ export const Route = createFileRoute("/cart")({
 
 function CartPage() {
   const cart = useCart();
+  const confirm = useConfirm();
   const navigate = useNavigate();
   const qc = useQueryClient();
   const session = useQuery(sessionQuery);
@@ -185,7 +187,7 @@ function CartPage() {
         currency: orderRes.currency,
         order_id: orderRes.orderId,
         name: "Maddx Wheels",
-        description: "Hot Wheels, Die-cast & RC Cars",
+        description: "Hot Wheels, Die-cast & RC Cars (incl. ₹200 shipping)",
         prefill: orderRes.prefill,
         theme: { color: "#e11d48" },
         modal: {
@@ -308,7 +310,7 @@ function CartPage() {
             </Link>
           </section>
         ) : (
-          <div className="mt-8 grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_330px]">
+          <div className="mt-8 grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_340px]">
             <ul className="space-y-3">
               {cart.lines.map((line) => {
                 const rawStockCap = carsById.get(line.car_id)?.quantity;
@@ -340,12 +342,17 @@ function CartPage() {
                         <button
                           aria-label={`Reduce ${line.name} quantity`}
                           disabled={busy}
-                          onClick={() => {
-                            if (
-                              line.quantity <= 1 &&
-                              !confirm(`Remove ${line.name} from your cart?`)
-                            )
-                              return;
+                          onClick={async () => {
+                            if (line.quantity <= 1) {
+                              const ok = await confirm({
+                                title: "Remove item?",
+                                description: `Remove ${line.name} from your cart?`,
+                                confirmLabel: "Remove",
+                                cancelLabel: "Cancel",
+                                destructive: true,
+                              });
+                              if (!ok) return;
+                            }
                             cart.setQuantity(line.car_id, line.quantity - 1);
                           }}
                           className="grid min-h-11 w-11 place-items-center disabled:cursor-not-allowed disabled:opacity-40"
@@ -371,9 +378,15 @@ function CartPage() {
                       <button
                         aria-label={`Remove ${line.name}`}
                         disabled={busy}
-                        onClick={() => {
-                          if (confirm(`Remove ${line.name} from your cart?`))
-                            cart.remove(line.car_id);
+                        onClick={async () => {
+                          const ok = await confirm({
+                            title: "Remove item?",
+                            description: `Remove ${line.name} from your cart?`,
+                            confirmLabel: "Remove",
+                            cancelLabel: "Cancel",
+                            destructive: true,
+                          });
+                          if (ok) cart.remove(line.car_id);
                         }}
                         className="grid min-h-11 w-11 place-items-center text-muted-foreground hover:text-destructive disabled:cursor-not-allowed disabled:opacity-40"
                       >
@@ -384,7 +397,7 @@ function CartPage() {
                 );
               })}
             </ul>
-            <aside className="rounded-2xl border border-border bg-card p-5 lg:sticky lg:top-24">
+            <aside className="rounded-2xl border border-border bg-card p-4 sm:p-5 lg:sticky lg:top-24">
               {cars.isError && (
                 <div
                   role="alert"
@@ -401,16 +414,22 @@ function CartPage() {
                 </div>
               )}
               <h2 className="font-display text-2xl">Order summary</h2>
-              <div className="mt-4 flex justify-between text-sm">
-                <span className="text-muted-foreground">
-                  {cart.count} item{cart.count === 1 ? "" : "s"}
-                </span>
-                <span>{formatINR(cart.total)}</span>
-              </div>
-              <div className="mt-3 flex justify-between border-t border-border pt-3 text-lg font-semibold">
-                <span>Total</span>
-                <span>{formatINR(cart.total)}</span>
-              </div>
+              <dl className="mt-4 space-y-2.5 text-sm">
+                <div className="flex items-baseline justify-between gap-4">
+                  <dt className="text-muted-foreground">
+                    Subtotal ({cart.count} item{cart.count === 1 ? "" : "s"})
+                  </dt>
+                  <dd className="shrink-0 tabular-nums">{formatINR(cart.subtotal)}</dd>
+                </div>
+                <div className="flex items-baseline justify-between gap-4">
+                  <dt className="text-muted-foreground">Shipping</dt>
+                  <dd className="shrink-0 tabular-nums">{formatINR(cart.shipping)}</dd>
+                </div>
+                <div className="flex items-baseline justify-between gap-4 border-t border-border pt-3 text-base font-semibold sm:text-lg">
+                  <dt>Total</dt>
+                  <dd className="shrink-0 tabular-nums">{formatINR(cart.total)}</dd>
+                </div>
+              </dl>
               <p className="mt-4 rounded-xl bg-secondary p-3 text-xs leading-5 text-muted-foreground">
                 Secure online payment via <strong className="text-foreground">Razorpay</strong>{" "}
                 (UPI, Cards, NetBanking &amp; Wallets).
@@ -430,7 +449,7 @@ function CartPage() {
                 disabled={
                   busy || session.isLoading || session.isError || cars.isLoading || cars.isError
                 }
-                className="mt-5 w-full rounded-full bg-primary px-5 py-3 text-sm font-semibold text-primary-foreground disabled:opacity-60"
+                className="mt-5 min-h-11 w-full rounded-full bg-primary px-5 py-3 text-sm font-semibold text-primary-foreground disabled:opacity-60"
               >
                 {busy ? "Processing…" : user ? "Pay & place order" : "Sign in to place order"}
               </button>

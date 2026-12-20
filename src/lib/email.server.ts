@@ -1,5 +1,5 @@
 import "@tanstack/react-start/server-only";
-import { ADMIN_EMAIL } from "@/lib/commerce";
+import { ADMIN_EMAIL, getOrderPriceBreakdown } from "@/lib/commerce";
 import { formatINR } from "@/lib/format";
 
 export type OrderEmailItem = {
@@ -45,6 +45,30 @@ function buildOrderEmailHtml(order: OrderEmailPayload, recipient: "customer" | "
   const ctaUrl = isAdmin ? "https://maddxwheels.in/admin" : "https://maddxwheels.in/account?tab=orders";
   const ctaLabel = isAdmin ? "Open Admin Dashboard" : "Track My Order";
   const dateStr = escapeHtml(new Date(order.createdAt).toLocaleString("en-IN", { timeZone: "Asia/Kolkata" }));
+  const { subtotal, shipping, total } = getOrderPriceBreakdown({
+    total: order.total,
+    items: order.items,
+  });
+  const shippingRowsHtml =
+    shipping > 0
+      ? `
+                <tr>
+                  <td colspan="2" style="padding:12px 0 4px;font-size:13px;color:#4b5563;">
+                    Subtotal
+                  </td>
+                  <td style="padding:12px 0 4px;text-align:right;font-size:13px;color:#111827;white-space:nowrap;">
+                    ${escapeHtml(formatINR(subtotal))}
+                  </td>
+                </tr>
+                <tr>
+                  <td colspan="2" style="padding:4px 0 8px;font-size:13px;color:#4b5563;">
+                    Shipping
+                  </td>
+                  <td style="padding:4px 0 8px;text-align:right;font-size:13px;color:#111827;white-space:nowrap;">
+                    ${escapeHtml(formatINR(shipping))}
+                  </td>
+                </tr>`
+      : "";
 
   const itemsHtml = order.items
     .map((item) => {
@@ -128,12 +152,13 @@ function buildOrderEmailHtml(order: OrderEmailPayload, recipient: "customer" | "
               </div>
               <table role="presentation" width="100%" cellspacing="0" cellpadding="0" border="0">
                 ${itemsHtml}
+                ${shippingRowsHtml}
                 <tr>
-                  <td colspan="2" style="padding:16px 0 4px;font-size:15px;font-weight:700;color:#111827;">
+                  <td colspan="2" style="padding:12px 0 4px;border-top:2px solid #111827;font-size:15px;font-weight:700;color:#111827;">
                     Grand Total
                   </td>
-                  <td style="padding:16px 0 4px;text-align:right;font-size:20px;font-weight:800;color:#e11d48;white-space:nowrap;">
-                    ${escapeHtml(formatINR(order.total))}
+                  <td style="padding:12px 0 4px;border-top:2px solid #111827;text-align:right;font-size:20px;font-weight:800;color:#e11d48;white-space:nowrap;">
+                    ${escapeHtml(formatINR(total))}
                   </td>
                 </tr>
               </table>

@@ -24,12 +24,14 @@ import { ImageLightbox } from "@/components/ImageLightbox";
 import { CarPhotoPicker } from "@/components/CarPhotoPicker";
 import { Pagination } from "@/components/Pagination";
 import { RowsSkeleton } from "@/components/Skeleton";
+import { useConfirm } from "@/components/ConfirmDialog";
 import {
   ADMIN_EMAIL,
   fetchOrderStatusCounts,
   fetchOrdersPage,
   fetchProfilesByIds,
   fetchProfilesPage,
+  getOrderPriceBreakdown,
   isAdminEmail,
   isProfileComplete,
   ORDER_STATUSES,
@@ -551,6 +553,7 @@ const CARS_PAGE_SIZE = 20;
 
 function CarsAdmin() {
   const qc = useQueryClient();
+  const confirm = useConfirm();
   const cats = useQuery(categoriesQuery);
   const [msg, setMsg] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -681,8 +684,14 @@ function CarsAdmin() {
   }
 
   async function remove(car: Car) {
-    if (!confirm(`Delete “${car.name}”? This cannot be undone. Past orders keep their snapshot.`))
-      return;
+    const ok = await confirm({
+      title: "Delete car?",
+      description: `Delete “${car.name}”? This cannot be undone. Past orders keep their snapshot.`,
+      confirmLabel: "Delete car",
+      cancelLabel: "Cancel",
+      destructive: true,
+    });
+    if (!ok) return;
     markPending(car.id, true);
     try {
       const { data, error } = await supabase.from("cars").delete().eq("id", car.id).select("id");
@@ -717,7 +726,13 @@ function CarsAdmin() {
       return;
     }
     if (quantity === 0 && car.quantity !== 0) {
-      if (!confirm("Set quantity to 0? The car will be marked Sold out (not deleted).")) return;
+      const ok = await confirm({
+        title: "Mark as Sold out?",
+        description: "Set quantity to 0? The car will be marked Sold out (not deleted).",
+        confirmLabel: "Set to 0",
+        cancelLabel: "Cancel",
+      });
+      if (!ok) return;
       if (await updateCar(car, { price, quantity: 0, stock: "Sold out" }))
         toast.success("Saved — marked Sold out");
       return;
@@ -1163,6 +1178,7 @@ function CarsAdmin() {
 
 function CategoriesAdmin() {
   const qc = useQueryClient();
+  const confirm = useConfirm();
   const cats = useQuery(categoriesQuery);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
@@ -1294,8 +1310,14 @@ function CategoriesAdmin() {
   }
   async function remove(id: string, name: string, imageUrl: string | null) {
     if (pendingIds.has(id)) return;
-    if (!confirm(`Delete category “${name}”? Cars in it will stay but lose their category.`))
-      return;
+    const ok = await confirm({
+      title: "Delete category?",
+      description: `Delete category “${name}”? Cars in it will stay but lose their category.`,
+      confirmLabel: "Delete category",
+      cancelLabel: "Cancel",
+      destructive: true,
+    });
+    if (!ok) return;
     markPending(id, true);
     try {
       const { data, error } = await supabase.from("categories").delete().eq("id", id).select("id");
@@ -1446,6 +1468,7 @@ function CategoriesAdmin() {
 
 function VideoAdmin() {
   const qc = useQueryClient();
+  const confirm = useConfirm();
   const settings = useQuery(settingsQuery);
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState<string | null>(null);
@@ -1488,7 +1511,14 @@ function VideoAdmin() {
     }
   }
   async function clear() {
-    if (!confirm("Remove homepage video?")) return;
+    const ok = await confirm({
+      title: "Remove homepage video?",
+      description: "Remove homepage video? You can upload a new video anytime.",
+      confirmLabel: "Remove video",
+      cancelLabel: "Cancel",
+      destructive: true,
+    });
+    if (!ok) return;
     setBusy(true);
     setMsg(null);
     const oldUrl = settings.data?.hero_video_url ?? null;
@@ -1591,6 +1621,7 @@ const ORDERS_PAGE_SIZE = 10;
 
 function OrdersAdmin() {
   const qc = useQueryClient();
+  const confirm = useConfirm();
   const [pendingId, setPendingId] = useState<string | null>(null);
   const [billOrderId, setBillOrderId] = useState<string | null>(null);
   const [previewImage, setPreviewImage] = useState<{ url: string; name: string } | null>(null);
@@ -1643,12 +1674,15 @@ function OrdersAdmin() {
       return;
     }
     if (status === "Cancelled" && currentStatus !== "Cancelled") {
-      if (
-        !confirm(
+      const ok = await confirm({
+        title: "Cancel this order?",
+        description:
           "Cancel this order? The customer will see it as Cancelled. This does not refund the online payment automatically — contact the customer if needed.",
-        )
-      )
-        return;
+        confirmLabel: "Cancel order",
+        cancelLabel: "Keep order",
+        destructive: true,
+      });
+      if (!ok) return;
     }
     setPendingId(id);
     try {
@@ -1771,6 +1805,7 @@ function OrdersAdmin() {
           <div className="mt-6 space-y-4">
             {filteredOrders.map((order) => {
               const email = emailByUser.get(order.user_id);
+              const { subtotal, shipping } = getOrderPriceBreakdown(order);
               return (
                 <article
                   key={order.id}
@@ -1848,6 +1883,18 @@ function OrdersAdmin() {
                           </li>
                         ))}
                       </ul>
+                      {shipping > 0 && (
+                        <div className="mt-3 space-y-1 border-t border-border/60 pt-2.5 text-xs text-muted-foreground">
+                          <div className="flex justify-between gap-4">
+                            <span>Subtotal</span>
+                            <span className="shrink-0 tabular-nums">{formatINR(subtotal)}</span>
+                          </div>
+                          <div className="flex justify-between gap-4">
+                            <span>Shipping</span>
+                            <span className="shrink-0 tabular-nums">{formatINR(shipping)}</span>
+                          </div>
+                        </div>
+                      )}
                       <p className="mt-3 text-xs text-muted-foreground">
                         Online payment:{" "}
                         <strong className="text-foreground">{order.payment_status}</strong>

@@ -28,8 +28,14 @@ export function FloatingCartBar() {
             <p className="truncate text-xs font-semibold sm:text-sm">
               {cart.lastAdded ? `Added ${cart.lastAdded}` : `${cart.count} item${cart.count === 1 ? "" : "s"} in cart`}
             </p>
-            <p className="text-[11px] text-muted-foreground sm:text-xs">
+            <p className="text-[11px] leading-tight text-muted-foreground sm:text-xs">
               {cart.count} item{cart.count === 1 ? "" : "s"} · {formatINR(cart.total)}
+              {cart.shipping > 0 && (
+                <span className="hidden sm:inline">
+                  {" "}
+                  (incl. {formatINR(cart.shipping)} shipping)
+                </span>
+              )}
             </p>
           </div>
         </div>

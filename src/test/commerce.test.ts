@@ -1,5 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { isProfileComplete, profileFieldErrors, profileSchema } from "@/lib/commerce";
+import {
+  calculateOrderTotals,
+  getOrderPriceBreakdown,
+  isProfileComplete,
+  profileFieldErrors,
+  profileSchema,
+  SHIPPING_CHARGE_INR,
+} from "@/lib/commerce";
 
 const validProfile = {
   full_name: "Aravinth Rajan",
@@ -32,5 +39,53 @@ describe("customer delivery details", () => {
     expect(errors.phone).toBeTruthy();
     expect(errors.full_name).toBeUndefined();
     expect(profileFieldErrors(validProfile)).toEqual({});
+  });
+});
+
+describe("flat order shipping charge", () => {
+  it("adds ₹200 shipping to every non-empty order", () => {
+    expect(SHIPPING_CHARGE_INR).toBe(200);
+    expect(calculateOrderTotals(12999, 1)).toEqual({
+      subtotal: 12999,
+      shipping: 200,
+      total: 13199,
+    });
+    expect(calculateOrderTotals(0, 1)).toEqual({
+      subtotal: 0,
+      shipping: 200,
+      total: 200,
+    });
+  });
+
+  it("charges ₹0 shipping when the cart is empty", () => {
+    expect(calculateOrderTotals(0, 0)).toEqual({
+      subtotal: 0,
+      shipping: 0,
+      total: 0,
+    });
+  });
+
+  it("derives shipping accurately for new and historical orders", () => {
+    expect(
+      getOrderPriceBreakdown({
+        total: 13199,
+        items: [{ unit_price: 12999, quantity: 1 }],
+      }),
+    ).toEqual({
+      subtotal: 12999,
+      shipping: 200,
+      total: 13199,
+    });
+
+    expect(
+      getOrderPriceBreakdown({
+        total: 12999,
+        items: [{ unit_price: 12999, quantity: 1 }],
+      }),
+    ).toEqual({
+      subtotal: 12999,
+      shipping: 0,
+      total: 12999,
+    });
   });
 });

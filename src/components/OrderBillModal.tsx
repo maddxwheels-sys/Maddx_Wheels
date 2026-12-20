@@ -1,7 +1,7 @@
 import { useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Printer, X } from "lucide-react";
-import type { OrderWithItems } from "@/lib/commerce";
+import { getOrderPriceBreakdown, type OrderWithItems } from "@/lib/commerce";
 import { formatINR } from "@/lib/format";
 import { ImageLightbox } from "@/components/ImageLightbox";
 import { useModal } from "@/hooks/use-modal";
@@ -17,6 +17,7 @@ export function OrderBillModal({ order, customerEmail, onClose }: OrderBillModal
   useModal(ref, onClose);
 
   const totalItems = order.items.reduce((sum, item) => sum + item.quantity, 0);
+  const { subtotal, shipping, total } = getOrderPriceBreakdown(order);
   const [previewImage, setPreviewImage] = useState<{ url: string; name: string } | null>(null);
   const [failedImages, setFailedImages] = useState<ReadonlySet<string>>(new Set());
 
@@ -193,12 +194,28 @@ export function OrderBillModal({ order, customerEmail, onClose }: OrderBillModal
             </div>
           </div>
 
-          {/* Total */}
-          <div className="mt-6 flex items-center justify-between border-t-2 border-neutral-900 pt-4">
-            <span className="text-base font-semibold uppercase tracking-wide text-neutral-700">
-              Grand Total
-            </span>
-            <strong className="font-display text-3xl text-red-600">{formatINR(order.total)}</strong>
+          {/* Totals */}
+          <div className="mt-6 space-y-2 border-t border-neutral-200 pt-4 text-sm">
+            {shipping > 0 && (
+              <>
+                <div className="flex items-baseline justify-between gap-4 text-neutral-600">
+                  <span>Subtotal</span>
+                  <span className="shrink-0 tabular-nums">{formatINR(subtotal)}</span>
+                </div>
+                <div className="flex items-baseline justify-between gap-4 text-neutral-600">
+                  <span>Shipping</span>
+                  <span className="shrink-0 tabular-nums">{formatINR(shipping)}</span>
+                </div>
+              </>
+            )}
+            <div className="flex items-baseline justify-between gap-4 border-t-2 border-neutral-900 pt-3">
+              <span className="text-base font-semibold uppercase tracking-wide text-neutral-700">
+                Grand Total
+              </span>
+              <strong className="shrink-0 font-display text-2xl text-red-600 tabular-nums sm:text-3xl">
+                {formatINR(total)}
+              </strong>
+            </div>
           </div>
 
           <p className="mt-6 text-center text-xs text-neutral-500">

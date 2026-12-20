@@ -12,6 +12,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 
 import appCss from "../styles.css?url";
 import { CartProvider } from "@/components/CartProvider";
+import { ConfirmProvider } from "@/components/ConfirmDialog";
 import { FloatingCartBar } from "@/components/FloatingCartBar";
 import { WhatsAppButton } from "@/components/WhatsAppButton";
 import { WelcomeModal } from "@/components/WelcomeModal";
@@ -212,12 +213,14 @@ function RootComponent() {
   return (
     <QueryClientProvider client={queryClient}>
       <CartProvider>
-        {/* Required: nested routes render here. Removing <Outlet /> breaks all child routes. */}
-        <Outlet />
-        <FloatingCartBar />
-        <WhatsAppButton />
-        {greeting && <WelcomeModal greeting={greeting} onClose={closeGreeting} />}
-        <Toaster richColors closeButton />
+        <ConfirmProvider>
+          {/* Required: nested routes render here. Removing <Outlet /> breaks all child routes. */}
+          <Outlet />
+          <FloatingCartBar />
+          <WhatsAppButton />
+          {greeting && <WelcomeModal greeting={greeting} onClose={closeGreeting} />}
+          <Toaster richColors closeButton />
+        </ConfirmProvider>
       </CartProvider>
     </QueryClientProvider>
   );

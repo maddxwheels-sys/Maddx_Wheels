@@ -539,6 +539,7 @@ DECLARE
   v_car public.cars%ROWTYPE;
   v_quantity integer;
   v_total numeric := 0;
+  v_shipping constant numeric := 200;
   v_remaining integer;
 BEGIN
   v_user := CASE WHEN auth.role() = 'service_role' THEN p_user_id ELSE auth.uid() END;
@@ -645,6 +646,9 @@ BEGIN
         stock = CASE WHEN v_remaining <= 0 THEN 'Sold out' ELSE stock END
     WHERE id = v_car.id;
   END LOOP;
+
+  -- Flat shipping charge applies to every order (must match SHIPPING_CHARGE_INR in app code).
+  v_total := v_total + v_shipping;
 
   IF round(v_total * 100) <> p_expected_paise THEN
     RAISE EXCEPTION 'Order total does not match paid amount';

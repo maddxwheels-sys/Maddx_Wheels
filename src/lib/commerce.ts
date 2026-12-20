@@ -10,6 +10,47 @@ export type OrderWithItems = Order & { items: OrderItem[] };
 
 export const ADMIN_EMAIL = "maddxwheels@gmail.com";
 
+export const SHIPPING_CHARGE_INR = 200;
+
+export function calculateOrderTotals(
+  subtotal: number,
+  itemCount: number = subtotal > 0 ? 1 : 0,
+): { subtotal: number; shipping: number; total: number } {
+  const safeSubtotal = Number.isFinite(subtotal) && subtotal > 0 ? subtotal : 0;
+  const shipping = itemCount > 0 ? SHIPPING_CHARGE_INR : 0;
+  return {
+    subtotal: safeSubtotal,
+    shipping,
+    total: safeSubtotal + shipping,
+  };
+}
+
+/**
+ * Derive subtotal, shipping, and grand total for a stored order.
+ * Historical orders placed before flat shipping was introduced have
+ * `order.total === itemsSubtotal` and therefore report ₹0 shipping.
+ */
+export function getOrderPriceBreakdown(order: {
+  total: number | string;
+  items: ReadonlyArray<{ unit_price: number | string; quantity: number }>;
+}): { subtotal: number; shipping: number; total: number } {
+  const subtotal = order.items.reduce(
+    (sum, item) => sum + Number(item.unit_price) * item.quantity,
+    0,
+  );
+  const total = Number(order.total);
+  const rawShipping = total - subtotal;
+  const shipping =
+    Number.isFinite(rawShipping) && rawShipping > 0.009
+      ? Math.round(rawShipping * 100) / 100
+      : 0;
+  return {
+    subtotal,
+    shipping,
+    total: Number.isFinite(total) ? total : subtotal,
+  };
+}
+
 export function isAdminEmail(email: string | null | undefined): boolean {
   return email?.toLowerCase() === ADMIN_EMAIL;
 }
